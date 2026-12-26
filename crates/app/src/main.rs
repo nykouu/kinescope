@@ -11,6 +11,7 @@ mod games_page;
 mod overlay_page;
 mod record_page;
 mod replay_page;
+mod settings_page;
 mod stream_page;
 mod tracks;
 mod widgets;
@@ -19,37 +20,34 @@ use adw::prelude::*;
 use app::App;
 use client::{Client, Signal};
 use gtk::{gio, glib};
+use std::cell::RefCell;
+use std::rc::Rc;
 
 const ID: &str = "io.github.nykouu.Kinescope";
-type Page = (&'static str, &'static str, fn(&App) -> gtk::Widget);
-const PAGES: [Page; 8] = [
-    ("Record", "media-record-symbolic", record_page::build),
-    ("Stream", "kinescope-stream-symbolic", stream_page::build),
-    ("Format", "kinescope-format-symbolic", format_page::build),
-    ("Audio", "kinescope-audio-symbolic", audio_page::build),
-    ("Instant Replay", "document-open-recent-symbolic", replay_page::build),
-    ("Games", "input-gaming-symbolic", games_page::build),
-    ("Overlay", "kinescope-overlay-symbolic", overlay_page::build),
-    ("Gallery", "view-grid-symbolic", gallery_page::build),
-];
-
 fn main() -> glib::ExitCode {
     gio::resources_register_include!("kinescope.gresource").expect("built in");
-    let gtk_app = adw::Application::builder().application_id(ID).build();
+    let gtk_app = adw::Application::builder().application_id(ID).flags(gio::ApplicationFlags::HANDLES_COMMAND_LINE).build();
     gtk_app.connect_startup(|_| {
         let css = gtk::CssProvider::new();
         css.load_from_string(include_str!("style.css"));
         gtk::style_context_add_provider_for_display(&gtk::gdk::Display::default().expect("a display"), &css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
         gtk::Window::set_default_icon_name(ID);
     });
-    gtk_app.connect_activate(|gtk_app| match gtk_app.active_window() {
-        Some(w) => w.present(),
-        None => open(gtk_app),
+    let app: Rc<RefCell<Option<App>>> = Rc::default();
+    gtk_app.connect_command_line(move |gtk_app, line| {
+        // Without a window the old one is gone, and only an editor may be left.
+        let old = app.borrow().clone().filter(|a| a.window.application().is_some());
+        let app = old.unwrap_or_else(|| app.borrow_mut().insert(open(gtk_app)).clone());
+        if line.arguments().iter().any(|a| a == "--settings") {
+            app.go("settings", "");
+        }
+        app.window.present();
+        glib::ExitCode::SUCCESS
     });
     gtk_app.run()
 }
 
-fn open(gtk_app: &adw::Application) {
+fn open(gtk_app: &adw::Application) -> App {
     let toasts = adw::ToastOverlay::new();
     let window = adw::ApplicationWindow::builder()
         .application(gtk_app)
@@ -62,16 +60,6 @@ fn open(gtk_app: &adw::Application) {
         .build();
     let app = App::new(window.clone(), toasts.clone());
 
-    let stack = gtk::Stack::builder().transition_type(gtk::StackTransitionType::Crossfade).transition_duration(150).build();
-    let list = gtk::ListBox::builder().css_classes(["navigation-sidebar"]).build();
-    for (title, icon, build) in PAGES {
-        stack.add_named(&build(&app), Some(title));
-        let line = gtk::Box::builder().spacing(12).build();
-        line.append(&gtk::Image::from_icon_name(icon));
-        line.append(&gtk::Label::new(Some(title)));
-        list.append(&line);
-    }
-
     let menu = gio::Menu::new();
     let main = gio::Menu::new();
     main.append(Some("About Kinescope"), Some("win.about"));
@@ -82,38 +70,55 @@ fn open(gtk_app: &adw::Application) {
     let header = adw::HeaderBar::new();
     header.pack_end(&gtk::MenuButton::builder().icon_name("open-menu-symbolic").menu_model(&menu).primary(true).tooltip_text("Main Menu").build());
 
-    let side = adw::ToolbarView::new();
-    side.add_top_bar(&adw::HeaderBar::new());
-    side.set_content(Some(&gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).child(&list).build()));
+    let pages = settings_page::Pages::new(&app);
+    let tabs = adw::ViewStack::new();
+    tabs.add_titled_with_icon(&gallery_page::build(&app), Some("gallery"), "Gallery", "view-grid-symbolic");
+    tabs.add_titled_with_icon(&record_page::build(&app), Some("record"), "Record", "media-record-symbolic");
+    tabs.add_titled_with_icon(&stream_page::build(&app), Some("stream"), "Stream", "kinescope-stream-symbolic");
+    tabs.add_titled_with_icon(&pages.split, Some("settings"), "Settings", "emblem-system-symbolic");
+    let switcher = adw::ViewSwitcher::builder().stack(&tabs).policy(adw::ViewSwitcherPolicy::Wide).build();
+    header.set_title_widget(Some(&switcher));
+    let bottom = adw::ViewSwitcherBar::builder().stack(&tabs).build();
+    let back = gtk::Button::builder().icon_name("go-previous-symbolic").tooltip_text("Back").visible(false).build();
+    header.pack_start(&back);
+
     let banner = adw::Banner::builder().title("The background service is not running").button_label("Start").build();
     let body = adw::ToolbarView::new();
     body.add_top_bar(&header);
     body.add_top_bar(&banner);
-    body.set_content(Some(&stack));
-    let content = adw::NavigationPage::new(&body, PAGES[0].0);
-    let split = adw::NavigationSplitView::builder()
-        .sidebar(&adw::NavigationPage::new(&side, "Kinescope"))
-        .content(&content)
-        .min_sidebar_width(200.0)
-        .max_sidebar_width(240.0)
-        .show_content(true)
-        .build();
-    toasts.set_child(Some(&split));
-    let narrow = adw::Breakpoint::new(adw::BreakpointCondition::new_length(adw::BreakpointConditionLengthType::MaxWidth, 640.0, adw::LengthUnit::Sp));
-    narrow.add_setter(&split, "collapsed", Some(&true.to_value()));
-    window.add_breakpoint(narrow);
+    body.add_bottom_bar(&bottom);
+    body.set_content(Some(&tabs));
+    toasts.set_child(Some(&body));
 
-    let (st, sp) = (stack.clone(), split.clone());
-    list.connect_row_selected(move |_, row| {
-        if let Some((title, _, _)) = row.and_then(|r| PAGES.get(r.index() as usize)) {
-            st.set_visible_child_name(title);
-            content.set_title(title);
-            sp.set_show_content(true);
+    // In a narrow window the tabs move to the bottom, and the settings are a list first.
+    let title = adw::WindowTitle::new("Gallery", "");
+    let narrow = adw::Breakpoint::new(adw::BreakpointCondition::new_length(adw::BreakpointConditionLengthType::MaxWidth, 640.0, adw::LengthUnit::Sp));
+    narrow.add_setter(&header, "title-widget", Some(&title.to_value()));
+    narrow.add_setter(&bottom, "reveal", Some(&true.to_value()));
+    narrow.add_setter(&pages.split, "collapsed", Some(&true.to_value()));
+    window.add_breakpoint(narrow);
+    let retitle = {
+        let (tabs, pages, title, back) = (tabs.clone(), pages.clone(), title.clone(), back.clone());
+        move || {
+            let inside = tabs.visible_child_name().as_deref() == Some("settings") && pages.split.is_collapsed() && pages.split.shows_content();
+            back.set_visible(inside);
+            let tab = tabs.visible_child().and_then(|c| tabs.page(&c).title()).unwrap_or_default();
+            title.set_title(&if inside { pages.title() } else { tab.into() });
         }
-    });
-    // A click on the page that is already selected has to open it too, when there is only room for one.
-    list.connect_row_activated(move |_, _| split.set_show_content(true));
-    list.select_row(list.row_at_index(0).as_ref());
+    };
+    let f = retitle.clone();
+    tabs.connect_visible_child_notify(move |_| f());
+    let f = retitle.clone();
+    pages.split.connect_collapsed_notify(move |_| f());
+    let f = retitle.clone();
+    pages.split.connect_show_content_notify(move |_| f());
+    let p = pages.clone();
+    back.connect_clicked(move |_| p.split.set_show_content(false));
+    *app.navigate.borrow_mut() = Some(Rc::new(move |tab: &str, page: &str| {
+        tabs.set_visible_child_name(tab);
+        pages.show(page);
+        retitle();
+    }));
 
     let action = |name: &str, f: Box<dyn Fn(&App)>| {
         let (act, a) = (gio::SimpleAction::new(name, None), app.clone());
@@ -146,7 +151,7 @@ fn open(gtk_app: &adw::Application) {
         connect(&a, &b);
     });
     connect(&app, &banner);
-    window.present();
+    app
 }
 
 fn connect(app: &App, banner: &adw::Banner) {

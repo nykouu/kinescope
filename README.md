@@ -53,7 +53,7 @@ Hyprland, Sway and others). Elsewhere, such as on GNOME, it is an ordinary windo
 
 Shortcuts are set up through the desktop's portal. The suggestions are Alt+Z for the
 overlay, Alt+F9 to record, Alt+F8 to pause, Alt+F10 to save the replay, Alt+F7 for a
-screenshot and Alt+F6 to mute the microphone. They are off until switched on, on the Overlay page. On desktops without that portal, bind these
+screenshot and Alt+F6 to mute the microphone. They are off until switched on, on the Overlay page of the settings. On desktops without that portal, bind these
 commands in their own settings: `kinescope-cli overlay`, `record`, `pause`, `save`, `screenshot` and `mic`.
 
 `kinescope-cli tray on` shows an icon in the tray, with a red dot while something is
@@ -64,7 +64,11 @@ overlay, and a right click a menu.
 
 ## Gallery and trimming
 
-New clips go into a folder for the game that was running, inside the usual folders.
+Everything is saved to `Videos/Kinescope` and `Pictures/Kinescope`, unless other folders
+are chosen under Folders in the settings. Clips from versions that used other folders can
+be moved with one click in the gallery.
+
+New clips go into a folder for the game that was running, inside those folders.
 Kinescope knows games started by Steam, Lutris and Heroic. For others, choose the game
 in the clip's menu, or move the file to a folder with the game's name: the folders are
 all there is, without a database. It can be switched off under Folders.

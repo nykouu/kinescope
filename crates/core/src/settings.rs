@@ -184,10 +184,12 @@ pub struct Settings {
     pub tray: bool,
     /// Puts clips in a folder for the game that was running.
     pub game_folders: bool,
-    /// Unset: Recordings and Replays in the Videos folder.
+    /// Unset: in a folder named Kinescope inside Videos, and inside Pictures for screenshots
     pub recordings_folder: Option<PathBuf>,
     pub replays_folder: Option<PathBuf>,
     pub screenshots_folder: Option<PathBuf>,
+    /// For clips from the trim editor
+    pub trimmed_folder: Option<PathBuf>,
 }
 
 impl Default for Settings {
@@ -215,6 +217,7 @@ impl Default for Settings {
             recordings_folder: None,
             replays_folder: None,
             screenshots_folder: None,
+            trimmed_folder: None,
         }
     }
 }
@@ -275,15 +278,19 @@ impl Settings {
     }
 
     pub fn recordings(&self) -> PathBuf {
-        self.recordings_folder.clone().unwrap_or_else(|| videos_dir().join("Recordings"))
+        self.recordings_folder.clone().unwrap_or_else(|| videos_dir().join("Kinescope/Recordings"))
     }
 
     pub fn replays(&self) -> PathBuf {
-        self.replays_folder.clone().unwrap_or_else(|| videos_dir().join("Replays"))
+        self.replays_folder.clone().unwrap_or_else(|| videos_dir().join("Kinescope/Replays"))
     }
 
     pub fn screenshots(&self) -> PathBuf {
-        self.screenshots_folder.clone().unwrap_or_else(|| user_dir("PICTURES", "Pictures").join("Screenshots"))
+        self.screenshots_folder.clone().unwrap_or_else(|| pictures_dir().join("Kinescope"))
+    }
+
+    pub fn trimmed(&self) -> PathBuf {
+        self.trimmed_folder.clone().unwrap_or_else(|| videos_dir().join("Kinescope/Trimmed"))
     }
 
     fn game(&self, name: Option<&str>) -> Option<&Game> {
@@ -348,8 +355,12 @@ pub fn runtime_dir() -> PathBuf {
 }
 
 /// The Videos folder, which has another name in other languages.
-fn videos_dir() -> PathBuf {
+pub fn videos_dir() -> PathBuf {
     user_dir("VIDEOS", "Videos")
+}
+
+pub fn pictures_dir() -> PathBuf {
+    user_dir("PICTURES", "Pictures")
 }
 
 fn user_dir(kind: &str, fallback: &str) -> PathBuf {

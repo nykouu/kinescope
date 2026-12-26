@@ -4,14 +4,13 @@ use crate::widgets::{group, page, row};
 use adw::prelude::*;
 use gtk::glib;
 use kinescope_core::engine;
-use kinescope_core::format::Preset;
 use kinescope_core::settings::Source;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
 pub fn build(app: &App) -> gtk::Widget {
-    page(&[recording(app).upcast_ref(), replay(app).upcast_ref(), what(app).upcast_ref(), quick(app).upcast_ref()]).upcast()
+    page(&[recording(app).upcast_ref(), replay(app).upcast_ref(), quick(app).upcast_ref()]).upcast()
 }
 
 pub fn card(title: &str) -> (gtk::Box, gtk::Label, gtk::Label) {
@@ -60,6 +59,10 @@ fn recording(app: &App) -> gtk::Box {
     let last = Rc::new(RefCell::new(String::new()));
     app.watch(move |app| {
         let state = app.recording();
+        if state == "off" {
+            let s = app.settings();
+            note.set_label(&format!("{} at {} fps", s.format.summary(), s.fps));
+        }
         if *last.borrow() == state && !state.is_empty() {
             return;
         }
@@ -90,14 +93,15 @@ fn recording(app: &App) -> gtk::Box {
         if idle || state == "starting" {
             title.set_label("Recording");
         }
-        note.set_label(match state.as_str() {
-            "off" => "Ready",
-            "starting" => "Waiting for a screen to be chosen",
-            "on" => "Recording",
-            "paused" => "Paused",
-            "waiting" => "Interrupted, starting again soon",
-            _ => "The background service is not running",
-        });
+        match state.as_str() {
+            // The format is there already.
+            "off" => {}
+            "starting" => note.set_label("Waiting for a screen to be chosen"),
+            "on" => note.set_label("Recording"),
+            "paused" => note.set_label("Paused"),
+            "waiting" => note.set_label("Interrupted, starting again soon"),
+            _ => note.set_label("The background service is not running"),
+        }
         *last.borrow_mut() = state;
         // Follows the time until the state changes.
         if on || paused {
@@ -222,7 +226,8 @@ pub fn length(seconds: u32) -> String {
     }
 }
 
-fn what(app: &App) -> adw::PreferencesGroup {
+/// Which screen to record. For the settings.
+pub fn screen(app: &App) -> adw::PreferencesGroup {
     let group = group("");
 
     // The displays come from the engine, which takes a moment.
@@ -278,20 +283,5 @@ fn what(app: &App) -> adw::PreferencesGroup {
     });
     group.add(&screen);
 
-    let labels: Vec<&str> = Preset::ALL.iter().map(|p| p.label()).chain(["Custom"]).collect();
-    let format = adw::ComboRow::builder().title("Format").model(&gtk::StringList::new(&labels)).build();
-    let a = app.clone();
-    format.connect_selected_notify(move |row| {
-        if let Some(p) = Preset::ALL.get(row.selected() as usize) {
-            a.change(|s| s.format = p.format());
-        }
-    });
-    let f = format.clone();
-    app.watch(move |app| {
-        let s = app.settings();
-        f.set_subtitle(&format!("{} at {} fps", s.format.summary(), s.fps));
-        f.set_selected(Preset::ALL.iter().position(|p| Some(*p) == s.format.preset()).unwrap_or(Preset::ALL.len()) as u32);
-    });
-    group.add(&format);
     group
 }

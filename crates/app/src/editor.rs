@@ -36,6 +36,8 @@ struct State {
     window: adw::Window,
     toasts: adw::ToastOverlay,
     path: PathBuf,
+    /// Where the new clip goes
+    folder: PathBuf,
     info: Info,
     media: gtk::MediaFile,
     picture: gtk::Picture,
@@ -85,10 +87,11 @@ pub fn open(app: &App, path: &Path, saved: impl Fn() + 'static) {
     toasts.set_child(Some(&bar));
     window.present();
     let path = path.to_owned();
+    let folder = clips::cut_folder(&app.settings(), &path);
     glib::spawn_future_local(async move {
         let p = path.clone();
         match gio::spawn_blocking(move || clips::info(&p)).await.unwrap_or_else(|_| Err("It could not be read".into())) {
-            Ok(info) => bar.set_content(Some(&Editor::build(window, toasts, path, info, Box::new(saved)))),
+            Ok(info) => bar.set_content(Some(&Editor::build(window, toasts, (path, folder), info, Box::new(saved)))),
             Err(e) => bar.set_content(Some(&adw::StatusPage::builder().title("This Clip Can’t Be Opened").description(glib::markup_escape_text(&e)).build())),
         }
     });
@@ -101,7 +104,7 @@ fn tenths(t: f64) -> String {
 }
 
 impl Editor {
-    fn build(window: adw::Window, toasts: adw::ToastOverlay, path: PathBuf, info: Info, saved: Box<dyn Fn()>) -> gtk::Widget {
+    fn build(window: adw::Window, toasts: adw::ToastOverlay, (path, folder): (PathBuf, PathBuf), info: Info, saved: Box<dyn Fn()>) -> gtk::Widget {
         let tracks = info.audio.iter().enumerate();
         let tracks = tracks.map(|(i, a)| Track { index: i, name: if a.name.is_empty() { format!("Track {}", i + 1) } else { a.name.clone() }, on: true });
         let button = |icon: &str, name: &str| gtk::Button::builder().icon_name(icon).tooltip_text(name).css_classes(["flat"]).build();
@@ -131,6 +134,7 @@ impl Editor {
             window,
             toasts,
             path,
+            folder,
             info,
             saved,
         }));
@@ -613,7 +617,8 @@ impl Editor {
             let (path, info, at) = (self.path.clone(), self.info.clone(), cut.start);
             cut.start = gio::spawn_blocking(move || clips::key_frame(&path, &info, at)).await.map_err(|_| "stopped")??;
         }
-        let (to, hidden) = clips::cut_names(&self.path);
+        std::fs::create_dir_all(&self.folder).map_err(|e| e.to_string())?;
+        let (to, hidden) = clips::cut_names(&self.path, &self.folder);
         let mut result = Err(String::new());
         for way in cut.ways(&self.path, &self.info, &hidden) {
             result = self.ffmpeg(&way, cut.end - cut.start).await;

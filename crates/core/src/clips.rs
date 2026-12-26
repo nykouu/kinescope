@@ -1,7 +1,7 @@
 //! Finished clips: finding them, looking into them, and cutting them. FFmpeg's programs do the work.
 
 use crate::names;
-use crate::settings::{cache_dir, Settings};
+use crate::settings::{cache_dir, pictures_dir, videos_dir, Settings};
 use serde_json::Value;
 use std::collections::HashSet;
 use std::ffi::OsString;
@@ -19,6 +19,8 @@ const UNFINISHED: &str = ".kinescope-";
 pub enum Kind {
     Recording,
     Replay,
+    /// From the trim editor
+    Trimmed,
     Screenshot,
 }
 
@@ -46,33 +48,94 @@ impl Clip {
     }
 }
 
+/// The folders, and what they hold.
+fn roots(s: &Settings) -> [(PathBuf, Kind); 4] {
+    [(s.recordings(), Kind::Recording), (s.replays(), Kind::Replay), (s.trimmed(), Kind::Trimmed), (s.screenshots(), Kind::Screenshot)]
+}
+
 /// All clips, the newest first. `recording`: one is being recorded right now, and is left out.
 pub fn find(s: &Settings, recording: bool) -> Vec<Clip> {
-    let (recordings, replays, screenshots) = (s.recordings(), s.replays(), s.screenshots());
+    let mut clips = search(&roots(s));
+    if recording {
+        let folder = s.recordings();
+        let ours = |c: &&Clip| c.path.parent() == Some(&folder) && c.path.file_name().unwrap_or_default().as_encoded_bytes().starts_with(b"Recording ");
+        let newest = clips.iter().filter(ours).max_by_key(|c| &c.path).map(|c| c.path.clone());
+        clips.retain(|c| Some(&c.path) != newest.as_ref());
+    }
+    clips
+}
+
+fn search(roots: &[(PathBuf, Kind)]) -> Vec<Clip> {
     let mut clips = Vec::new();
-    let mut look = |root: &Path, kind: Kind| {
-        let mut here = files(root, "", kind, root == replays && root == recordings);
-        if recording && kind == Kind::Recording {
-            let newest = here.iter().filter(|c| c.path.file_name().unwrap_or_default().as_encoded_bytes().starts_with(b"Recording ")).max_by_key(|c| &c.path);
-            let newest = newest.map(|c| c.path.clone());
-            here.retain(|c| Some(&c.path) != newest.as_ref());
+    for (i, (root, kind)) in roots.iter().enumerate() {
+        // Several kinds may share a folder. Pictures are told apart by their extension.
+        let same = |(other, k): &&(PathBuf, Kind)| other == root && *k != Kind::Screenshot && *kind != Kind::Screenshot;
+        if roots[..i].iter().any(|r| same(&r)) {
+            continue;
         }
-        clips.extend(here);
+        let guess = roots[i + 1..].iter().any(|r| same(&r));
+        clips.extend(files(root, "", *kind, guess));
         for dir in fs::read_dir(root).into_iter().flatten().flatten().filter(|d| d.path().is_dir()) {
             let name = dir.file_name().to_string_lossy().into_owned();
-            // One of the two folders may be inside the other.
-            if !name.starts_with('.') && ![&recordings, &replays, &screenshots].contains(&&dir.path()) {
-                clips.extend(files(&dir.path(), &name, kind, root == replays && root == recordings));
+            // One of the folders may be inside another.
+            if !name.starts_with('.') && !roots.iter().any(|(r, _)| *r == dir.path()) {
+                clips.extend(files(&dir.path(), &name, *kind, guess));
             }
         }
-    };
-    look(&recordings, Kind::Recording);
-    if replays != recordings {
-        look(&replays, Kind::Replay);
     }
-    look(&screenshots, Kind::Screenshot);
     clips.sort_by(|a, b| b.time.cmp(&a.time).then_with(|| a.path.cmp(&b.path)));
     clips
+}
+
+/// Clips in the folders that earlier versions used, unless somebody chose those.
+pub fn left_behind(s: &Settings) -> Vec<Clip> {
+    let mut old = Vec::new();
+    if s.recordings_folder.is_none() {
+        old.push((videos_dir().join("Recordings"), Kind::Recording));
+    }
+    if s.replays_folder.is_none() {
+        old.push((videos_dir().join("Replays"), Kind::Replay));
+    }
+    if s.screenshots_folder.is_none() {
+        old.push((pictures_dir().join("Screenshots"), Kind::Screenshot));
+    }
+    let used = roots(s);
+    old.retain(|(r, _)| !used.iter().any(|(u, _)| u == r));
+    let mut clips = search(&old);
+    // Other programs save screenshots there too.
+    clips.retain(|c| c.kind != Kind::Screenshot || is_our_screenshot(&c.title()));
+    for c in &mut clips {
+        if c.kind != Kind::Screenshot && trimmed_name(&c.title()) {
+            c.kind = Kind::Trimmed;
+        }
+    }
+    clips
+}
+
+/// Moves them to where new clips go. Gives how many there were.
+pub fn bring_along(s: &Settings) -> io::Result<usize> {
+    let clips = left_behind(s);
+    for c in &clips {
+        move_to_game(s, c, &c.game)?;
+        // Only goes when it is empty.
+        if let Some(dir) = c.path.parent() {
+            let _ = fs::remove_dir(dir);
+        }
+    }
+    for old in [videos_dir().join("Recordings"), videos_dir().join("Replays")] {
+        let _ = fs::remove_dir(old);
+    }
+    Ok(clips.len())
+}
+
+/// "Screenshot 2026-12-26 13-00-00"
+fn is_our_screenshot(title: &str) -> bool {
+    let shape: String = title.chars().map(|c| if c.is_ascii_digit() { '0' } else { c }).collect();
+    shape.starts_with("Screenshot 0000-00-00 00-00-00")
+}
+
+fn trimmed_name(title: &str) -> bool {
+    title.ends_with(" trimmed") || title.rsplit_once(" (").is_some_and(|(t, _)| t.ends_with(" trimmed"))
 }
 
 /// With `guess`, the name says what kind it is.
@@ -86,7 +149,12 @@ fn files(dir: &Path, game: &str, kind: Kind, guess: bool) -> Vec<Clip> {
         if !wanted.contains(&extension.as_str()) || name.starts_with('.') {
             return None;
         }
-        let kind = if guess && name.starts_with("Replay") { Kind::Replay } else { kind };
+        let stem = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        let kind = match guess {
+            true if trimmed_name(&stem) => Kind::Trimmed,
+            true if stem.starts_with("Replay") => Kind::Replay,
+            _ => kind,
+        };
         Some(Clip { path, game: game.into(), kind, time: m.modified().ok()?, size: m.len() })
     };
     fs::read_dir(dir).into_iter().flatten().flatten().filter_map(clip).collect()
@@ -97,6 +165,7 @@ pub fn move_to_game(s: &Settings, clip: &Clip, game: &str) -> io::Result<PathBuf
     let root = match clip.kind {
         Kind::Recording => s.recordings(),
         Kind::Replay => s.replays(),
+        Kind::Trimmed => s.trimmed(),
         Kind::Screenshot => s.screenshots(),
     };
     into_folder(&clip.path, &root, game)
@@ -381,12 +450,23 @@ impl Cut {
     }
 }
 
+/// The folder for what is cut out of this clip, with the same game.
+pub fn cut_folder(s: &Settings, from: &Path) -> PathBuf {
+    let dir = from.parent().unwrap_or(Path::new(""));
+    let in_game = roots(s).iter().any(|(r, _)| dir.parent() == Some(r)) && !roots(s).iter().any(|(r, _)| dir == r);
+    match dir.file_name().filter(|_| in_game) {
+        Some(game) => s.trimmed().join(game),
+        None => s.trimmed(),
+    }
+}
+
 /// Where a cut goes, and the hidden name it has until it is complete.
-pub fn cut_names(from: &Path) -> (PathBuf, PathBuf) {
+pub fn cut_names(from: &Path, folder: &Path) -> (PathBuf, PathBuf) {
     let stem = from.file_stem().unwrap_or_default().to_string_lossy();
+    let stem = stem.strip_suffix(" trimmed").unwrap_or(&stem);
     let extension = from.extension().unwrap_or_default().to_string_lossy();
-    let to = names::free(&from.with_file_name(format!("{stem} trimmed.{extension}")));
-    let hidden = from.with_file_name(format!("{UNFINISHED}{}.{extension}", std::process::id()));
+    let to = names::free(&folder.join(format!("{stem} trimmed.{extension}")));
+    let hidden = folder.join(format!("{UNFINISHED}{}.{extension}", std::process::id()));
     (to, names::free(&hidden))
 }
 
@@ -406,6 +486,7 @@ mod tests {
             recordings_folder: Some(root.clone()),
             replays_folder: Some(root.join("Replays")),
             screenshots_folder: Some(root.join("Shots")),
+            trimmed_folder: Some(root.join("Cuts")),
             ..Default::default()
         };
         fs::create_dir_all(root.join("Shots")).unwrap();
@@ -435,7 +516,23 @@ mod tests {
         fs::write(root.join("Replays/Other.mp4"), "y").unwrap();
         let boss = Clip { path: root.join("Replays/Boss.mp4"), ..boss };
         assert_eq!(rename(&boss, "Other").unwrap(), root.join("Replays/Other (2).mp4"), "nothing is overwritten");
+        assert_eq!(cut_folder(&s, &root.join("Replays/Hades II/Boss.mp4")), s.trimmed().join("Hades II"));
+        assert_eq!(cut_folder(&s, &root.join("Recording 1.mp4")), s.trimmed());
+        assert_eq!(cut_names(Path::new("/a/B trimmed.mp4"), Path::new("/t")).0, Path::new("/t/B trimmed.mp4"));
+        // All in one folder: the names say what is what.
+        let one = Settings { replays_folder: Some(root.clone()), trimmed_folder: Some(root.clone()), ..s.clone() };
+        fs::write(root.join("Replay_9 trimmed.mp4"), "x").unwrap();
+        fs::write(root.join("Replay_9.mp4"), "x").unwrap();
+        let kinds: Vec<_> = find(&one, false).into_iter().filter(|c| c.title().starts_with("Replay 9")).map(|c| (c.title().len(), c.kind)).collect();
+        assert!(kinds.len() == 2 && kinds.contains(&(8, Kind::Replay)) && kinds.contains(&(16, Kind::Trimmed)));
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn names_of_ours() {
+        assert!(is_our_screenshot("Screenshot 2026-12-26 13-00-00") && is_our_screenshot("Screenshot 2026-12-26 13-00-00 (2)"));
+        assert!(!is_our_screenshot("Screenshot From 2026-12-26 13-00-00") && !is_our_screenshot("Screenshot 20261226 130000"));
+        assert!(trimmed_name("A trimmed") && trimmed_name("A trimmed (2)") && !trimmed_name("A trimmed one"));
     }
 
     #[test]

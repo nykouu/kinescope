@@ -13,7 +13,7 @@ const DESKTOP: &str = "org.freedesktop.portal.Desktop";
 const PATH: &str = "/org/freedesktop/portal/desktop";
 const APP: &str = "io.github.nykouu.Kinescope";
 
-const MISSING: &str = "This desktop can't set up shortcuts for apps. Add them in its settings instead, with the commands on the Overlay page";
+const MISSING: &str = "This desktop can't set up shortcuts for apps. Add them in its settings instead, with the commands on the Overlay page of the settings";
 const RESTARTED: &str = "The desktop restarted";
 
 type Dict<'a> = HashMap<&'a str, Value<'a>>;

@@ -31,7 +31,7 @@ fn sample(dir: &Path, name: &str, video: &str, audio: &str) -> Option<PathBuf> {
 }
 
 fn cut(from: &Path, info: &Info, cut: &Cut) -> (PathBuf, Info) {
-    let (to, hidden) = clips::cut_names(from);
+    let (to, hidden) = clips::cut_names(from, from.parent().unwrap());
     let done = cut.ways(from, info, &hidden).iter().any(|args| {
         let out = Command::new("ffmpeg").args(args).output().unwrap();
         if !out.status.success() {

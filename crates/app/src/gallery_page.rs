@@ -2,9 +2,7 @@
 
 use crate::app::App;
 use crate::editor;
-use crate::folders;
 use crate::tracks::ask_name;
-use crate::widgets::Choice;
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 use kinescope_core::clips::{self, Clip, Kind};
@@ -96,14 +94,22 @@ pub fn build(app: &App) -> gtk::Widget {
     let first = gtk::Box::builder().spacing(6).build();
     first.append(&search);
 
+    const KINDS: [(Option<Kind>, &str); 5] = [
+        (None, "All Kinds"),
+        (Some(Kind::Replay), "Replays"),
+        (Some(Kind::Recording), "Recordings"),
+        (Some(Kind::Trimmed), "Trimmed"),
+        (Some(Kind::Screenshot), "Screenshots"),
+    ];
+    let kinds = gtk::DropDown::from_strings(&KINDS.map(|(_, name)| name));
+    kinds.set_tooltip_text(Some("Kind"));
     let me = g.clone();
-    let kinds =
-        Choice::new(&[(None, "All"), (Some(Kind::Replay), "Replays"), (Some(Kind::Recording), "Recordings"), (Some(Kind::Screenshot), "Pictures")], move |k| {
-            if me.kind.replace(k) != k {
-                me.fill();
-            }
-        });
-    kinds.set(None);
+    kinds.connect_selected_notify(move |d| {
+        let kind = KINDS.get(d.selected() as usize).and_then(|(k, _)| *k);
+        if me.kind.replace(kind) != kind {
+            me.fill();
+        }
+    });
     let me = g.clone();
     g.games.connect_selected_notify(move |d| {
         if !me.filling.get() {
@@ -127,8 +133,8 @@ pub fn build(app: &App) -> gtk::Widget {
     });
     g.games.set_factory(Some(&names));
     let second = gtk::Box::builder().spacing(6).build();
-    second.append(&kinds.widget);
-    first.append(&g.games);
+    second.append(&kinds);
+    second.append(&g.games);
     first.append(&g.menu());
 
     let scroll = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).child(&list).build();
@@ -138,6 +144,7 @@ pub fn build(app: &App) -> gtk::Widget {
     stack.add_named(&scroll, Some("clips"));
 
     let page = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(12).margin_top(12).margin_start(18).margin_end(18).margin_bottom(6).build();
+    page.append(&g.old_ones());
     page.append(&first);
     page.append(&second);
     page.append(&stack);
@@ -156,7 +163,7 @@ pub fn build(app: &App) -> gtk::Widget {
     let before = RefCell::new(None);
     app.watch(move |app| {
         let s = app.settings();
-        let now = Some((s.recordings(), s.replays(), s.screenshots(), app.recording(), app.saves.get()));
+        let now = Some((s.recordings(), s.replays(), s.trimmed(), s.screenshots(), app.recording(), app.saves.get()));
         if before.replace(now.clone()) != now && p.upgrade().is_some_and(|p| p.is_mapped()) {
             me.look();
         }
@@ -464,6 +471,54 @@ impl Gallery {
         });
     }
 
+    /// Offers to move clips from where earlier versions saved them.
+    fn old_ones(&self) -> adw::Bin {
+        let bin = adw::Bin::builder().visible(false).build();
+        let line = gtk::Box::builder().spacing(12).css_classes(["card", "k-old"]).build();
+        let text = gtk::Label::builder().xalign(0.0).wrap(true).hexpand(true).build();
+        let go = gtk::Button::builder().label("Move Them").valign(gtk::Align::Center).build();
+        line.append(&text);
+        line.append(&go);
+        bin.set_child(Some(&line));
+        let (me, b) = (self.clone(), bin.clone());
+        go.connect_clicked(move |_| {
+            let (me, b) = (me.clone(), b.clone());
+            b.set_visible(false);
+            glib::spawn_future_local(async move {
+                let settings = me.app.settings();
+                match gio::spawn_blocking(move || clips::bring_along(&settings)).await {
+                    Ok(Ok(n)) => me.app.toast(&format!("{} moved", many(n))),
+                    Ok(Err(e)) => me.app.toast(&format!("Not all of them could be moved: {e}")),
+                    Err(_) => {}
+                }
+                me.look();
+            });
+        });
+        let b = bin.clone();
+        let look = move |app: &App| {
+            let (app, b, text) = (app.clone(), b.clone(), text.clone());
+            glib::spawn_future_local(async move {
+                // Not before the real settings are there
+                if app.client().is_none() {
+                    return;
+                }
+                let settings = app.settings();
+                let n = gio::spawn_blocking(move || clips::left_behind(&settings).len()).await.unwrap_or(0);
+                b.set_visible(n > 0);
+                text.set_label(&format!("{} in the folders that Kinescope used before", if n == 1 { "1 clip is".into() } else { format!("{n} clips are") }));
+            });
+        };
+        let last = RefCell::new(None);
+        self.app.watch(move |app| {
+            let s = app.settings();
+            let now = Some((app.client().is_some(), s.recordings_folder, s.replays_folder, s.screenshots_folder));
+            if last.replace(now.clone()) != now {
+                look(app);
+            }
+        });
+        bin
+    }
+
     fn launch(&self, clip: &Clip) {
         gtk::FileLauncher::new(Some(&gio::File::for_path(&clip.path))).launch(Some(&self.app.window), gio::Cancellable::NONE, |_| {});
     }
@@ -512,7 +567,7 @@ impl Gallery {
         choice("order", "newest", Rc::new(|me, v| *me.order.borrow_mut() = v.into()));
         let folders = gio::SimpleAction::new("folders", None);
         let app = self.app.clone();
-        folders.connect_activate(move |_, _| folders::dialog(&app));
+        folders.connect_activate(move |_, _| app.go("settings", "Folders"));
         actions.add_action(&folders);
 
         let menu = gio::Menu::new();
@@ -584,7 +639,7 @@ fn short(clip: &Clip) -> String {
     let time = date(clip);
     // Not all languages have an AM and PM.
     let twelve = time.format("%p").is_ok_and(|p| !p.is_empty());
-    let end = if title.ends_with(" trimmed") { ", trimmed" } else { "" };
+    let end = if clip.kind == Kind::Trimmed { ", trimmed" } else { "" };
     format!("{}, {}{end}", kind.trim(), time.format(if twelve { "%-l:%M %p" } else { "%R" }).unwrap_or_default())
 }
 

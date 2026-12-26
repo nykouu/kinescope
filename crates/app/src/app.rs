@@ -8,6 +8,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 type Watcher = Box<dyn Fn(&App)>;
+type Navigate = Rc<dyn Fn(&str, &str)>;
 
 pub struct State {
     client: RefCell<Option<Client>>,
@@ -18,6 +19,10 @@ pub struct State {
     sending: Cell<u32>,
     /// How many clips have been saved while the window was open
     pub saves: Cell<u32>,
+    /// How often a stream key was changed
+    pub keys: Cell<u32>,
+    /// Opens a tab, and a page of the settings
+    pub navigate: RefCell<Option<Navigate>>,
     pub window: adw::ApplicationWindow,
     pub toasts: adw::ToastOverlay,
 }
@@ -41,6 +46,8 @@ impl App {
             updating: Cell::new(false),
             sending: Cell::new(0),
             saves: Cell::new(0),
+            keys: Cell::new(0),
+            navigate: RefCell::default(),
             window,
             toasts,
         }))
@@ -153,6 +160,14 @@ impl App {
             // A switch that couldn't be switched goes back.
             app.update();
         });
+    }
+
+    /// tab: gallery, record, stream or settings. page: one of the settings, or empty.
+    pub fn go(&self, tab: &str, page: &str) {
+        let navigate = self.navigate.borrow().clone();
+        if let Some(f) = navigate {
+            f(tab, page);
+        }
     }
 
     pub fn toast(&self, text: &str) {

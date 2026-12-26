@@ -8,7 +8,50 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 pub fn build(app: &App) -> gtk::Widget {
-    page(&[live(app).upcast_ref(), place(app).upcast_ref(), quality(app).upcast_ref()]).upcast()
+    page(&[live(app).upcast_ref(), missing(app).upcast_ref()]).upcast()
+}
+
+pub fn settings(app: &App) -> gtk::Widget {
+    page(&[place(app).upcast_ref(), quality(app).upcast_ref()]).upcast()
+}
+
+/// Says what has to be set up first, if anything.
+fn missing(app: &App) -> adw::PreferencesGroup {
+    let group = group("");
+    let row = adw::ActionRow::builder().title("Set Up Streaming First").activatable(true).build();
+    row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+    let a = app.clone();
+    row.connect_activated(move |_| a.go("settings", "Streaming"));
+    group.add(&row);
+    group.set_visible(false);
+    let g = group.clone();
+    let check = move |app: &App| {
+        let (app, g, row) = (app.clone(), g.clone(), row.clone());
+        glib::spawn_future_local(async move {
+            let Some(client) = app.client() else { return };
+            let s = app.settings().stream;
+            let what = match s.site {
+                Site::Custom if s.server.is_empty() => Some("The address of your server is missing".to_owned()),
+                Site::Custom => None,
+                site if client.has_stream_key(site.id()).await => None,
+                site => Some(format!("The stream key from {} is missing", site.label())),
+            };
+            g.set_visible(what.is_some());
+            row.set_subtitle(&what.unwrap_or_default());
+        });
+    };
+    let (a, c) = (app.clone(), check.clone());
+    group.connect_map(move |_| c(&a));
+    // It is hidden most of the time, and then isn't mapped.
+    let last = RefCell::new(None);
+    app.watch(move |app| {
+        let s = app.settings().stream;
+        let now = Some((s.site, s.server, app.client().is_some(), app.keys.get()));
+        if last.replace(now.clone()) != now {
+            check(app);
+        }
+    });
+    group
 }
 
 fn live(app: &App) -> gtk::Box {
@@ -31,7 +74,11 @@ fn live(app: &App) -> gtk::Box {
         let state = app.stream();
         let site = app.settings().stream.site;
         note.set_label(&match state.as_str() {
-            "off" => format!("Ready for {}", if site == Site::Custom { "your server" } else { site.label() }),
+            "off" => {
+                let s = app.settings().stream;
+                let size = if s.height == 0 { "original size".into() } else { format!("{}p", s.height) };
+                format!("{}, {size} at {} fps, {} kbit/s", if site == Site::Custom { "Your server" } else { site.label() }, s.fps, s.bitrate)
+            }
             "starting" => "Connecting, or waiting for a screen to be chosen".into(),
             "on" => format!("Live on {}", if site == Site::Custom { "your server" } else { site.label() }),
             "waiting" => "The connection was lost, trying again".into(),
@@ -114,6 +161,8 @@ fn place(app: &App) -> adw::PreferencesGroup {
             client.set_stream_key(site.id(), &text).await?;
             a2.toast("The stream key is saved");
             c(&a2, site);
+            a2.keys.set(a2.keys.get() + 1);
+            a2.refresh();
             Ok(())
         });
     });
@@ -124,6 +173,8 @@ fn place(app: &App) -> adw::PreferencesGroup {
         a.run(move |client| async move {
             client.set_stream_key(site.id(), "").await?;
             c(&a2, site);
+            a2.keys.set(a2.keys.get() + 1);
+            a2.refresh();
             Ok(())
         });
     });

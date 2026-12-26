@@ -1,11 +1,13 @@
 use crate::app::App;
+use crate::record_page;
 use crate::widgets::{group, page, row, switch, Choice};
 use adw::prelude::*;
 use kinescope_core::format::{Audio, Container, Preset, Video};
 use kinescope_core::settings::Quality;
 
 pub fn build(app: &App) -> gtk::Widget {
-    page(&[presets(app).upcast_ref(), works_with(app).upcast_ref(), file(app).upcast_ref(), quality(app).upcast_ref()]).upcast()
+    page(&[record_page::screen(app).upcast_ref(), presets(app).upcast_ref(), works_with(app).upcast_ref(), file(app).upcast_ref(), quality(app).upcast_ref()])
+        .upcast()
 }
 
 fn presets(app: &App) -> gtk::FlowBox {

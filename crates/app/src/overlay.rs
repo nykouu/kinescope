@@ -200,7 +200,7 @@ impl View {
     fn open_window(&self) {
         let program = kinescope_core::autostart::service().with_file_name("kinescope");
         self.hide();
-        if let Err(e) = std::process::Command::new(&program).spawn() {
+        if let Err(e) = std::process::Command::new(&program).arg("--settings").spawn() {
             self.say(&format!("Could not start {}: {e}", program.display()));
         }
     }

@@ -8,7 +8,7 @@ import json, os, pathlib, re, signal, subprocess, sys, tempfile, time
 here = pathlib.Path(__file__).resolve().parent
 bins = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else here.parent / "target/debug").resolve()
 root = pathlib.Path(tempfile.mkdtemp(prefix="kinescope-test-"))
-fake, videos = root / "fake", root / "home/Videos"
+fake, videos = root / "fake", root / "home/Videos/Kinescope"
 for d in (fake, root / "run", root / "home"):
     d.mkdir(mode=0o700)
 env = {k: v for k, v in os.environ.items() if not k.startswith(("XDG_", "DBUS_", "WAYLAND_"))}
@@ -299,7 +299,7 @@ def shortcuts():
     press("mic")
     wait(lambda: json.loads(cli("settings"))["mic_muted"], "it is muted")
     press("screenshot")
-    wait(lambda: (root / "home/Pictures/Screenshots").exists(), "there is a picture")
+    wait(lambda: (root / "home/Pictures/Kinescope").exists(), "there is a picture")
     press("record")
     wait(lambda: state("Recording") == "on", "it records")
     press("pause")
@@ -474,7 +474,7 @@ def volumes():
 def screenshots():
     desktop()
     path = pathlib.Path(cli("screenshot").removeprefix("Saved "))
-    assert path.parent == root / "home/Pictures/Screenshots" and path.suffix == ".png" and path.exists()
+    assert path.parent == root / "home/Pictures/Kinescope" and path.suffix == ".png" and path.exists()
     wait(lambda: "notify Screenshot Saved" in happened(), "it is shown")
     g = game(LUTRIS_GAME_UUID="1", GAME_NAME="osu!")
     change(picture="jpg")

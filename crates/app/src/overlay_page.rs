@@ -14,7 +14,7 @@ const SHORTCUTS: [(&str, &str, &str); 6] = [
 ];
 
 pub fn build(app: &App) -> gtk::Widget {
-    page(&[styles(app).upcast_ref(), shortcuts(app).upcast_ref(), background(app).upcast_ref()]).upcast()
+    page(&[styles(app).upcast_ref(), shortcuts(app).upcast_ref()]).upcast()
 }
 
 fn styles(app: &App) -> gtk::Box {
@@ -87,20 +87,5 @@ fn shortcuts(app: &App) -> adw::PreferencesGroup {
             row.set_subtitle(if text.is_empty() || !key.is_empty() { "" } else { "No keys set in the desktop" });
         }
     });
-    group
-}
-
-fn background(app: &App) -> adw::PreferencesGroup {
-    let group = group("In the Background");
-    let login = adw::SwitchRow::builder().title("Start at Login").subtitle("So replay and shortcuts are always there").active(autostart::is_on()).build();
-    let a = app.clone();
-    login.connect_active_notify(move |row| {
-        if let Err(e) = autostart::set(row.is_active(), &autostart::service()) {
-            a.toast(&format!("That could not be changed: {e}"));
-        }
-    });
-    group.add(&login);
-    group.add(&switch(app, "Tray Icon", "With a red dot while recording, streaming or keeping a replay", |s| s.tray, |s, on| s.tray = on));
-    group.add(&switch(app, "Notifications", "When a clip is saved or something goes wrong", |s| s.notifications, |s, on| s.notifications = on));
     group
 }
