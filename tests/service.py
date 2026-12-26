@@ -3,7 +3,7 @@
 
 Needs dbus-daemon, python3-dbus and python3-gi. Records nothing and leaves the desktop alone.
 """
-import json, os, pathlib, re, signal, subprocess, sys, tempfile, time
+import shutil, json, os, pathlib, re, signal, subprocess, sys, tempfile, time
 
 here = pathlib.Path(__file__).resolve().parent
 bins = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else here.parent / "target/debug").resolve()
@@ -12,7 +12,9 @@ fake, videos = root / "fake", root / "home/Videos/Kinescope"
 for d in (fake, root / "run", root / "home"):
     d.mkdir(mode=0o700)
 env = {k: v for k, v in os.environ.items() if not k.startswith(("XDG_", "DBUS_", "WAYLAND_"))}
-env |= {"HOME": str(root / "home"), "XDG_RUNTIME_DIR": str(root / "run"), "FAKE_DIR": str(fake), "KINESCOPE_ENGINE": str(here / "fake-engine.py")}
+env |= {"HOME": str(root / "home"), "XDG_RUNTIME_DIR": str(root / "run"), "FAKE_DIR": str(fake), "KINESCOPE_ENGINE": str(root / "gpu-screen-recorder")}
+# With the real name, by which engines are recognized
+shutil.copy(here / "fake-engine.py", root / "gpu-screen-recorder")
 started = []
 
 
@@ -205,7 +207,7 @@ def stopping_while_a_screen_is_being_chosen():
 @test
 def a_crash_starts_it_again():
     cli("replay", "on")
-    subprocess.run(["pkill", "-KILL", "-f", f"fake-engine.py.*{root}"])
+    subprocess.run(["pkill", "-KILL", "-f", f"gpu-screen-recorder.*{root}"])
     wait(lambda: len(starts()) == 2 and state("Instant Replay") == "on", "it runs again")
     cli("replay", "off")
 
@@ -216,7 +218,7 @@ def sleep_and_wake():
     took = login("Sleep")
     assert took < 2 and len(files("Recordings")) == 1, "the file was finished before sleep"
     assert state("Recording") == state("Instant Replay") == "waiting"
-    assert subprocess.run(["pgrep", "-f", f"fake-engine.py.*{root}"]).returncode == 1, "nothing runs during sleep"
+    assert subprocess.run(["pgrep", "-f", f"gpu-screen-recorder.*{root}"]).returncode == 1, "nothing runs during sleep"
     time.sleep(1)
     # The display needs a moment to come back.
     (fake / "fail-3").touch()
@@ -517,6 +519,49 @@ def replay_only_in_games():
     wait(lambda: state("Instant Replay") == "waiting", "it waits for a game")
     cli("replay", "off")
     assert state("Instant Replay") == "off"
+
+
+@test
+def replay_makes_room_for_others():
+    # The real ones, except for what they say
+    def program(name):
+        path = root / "bin" / name
+        path.parent.mkdir(exist_ok=True)
+        if not path.exists():
+            shutil.copy(shutil.which("sleep"), path)
+        started.append(subprocess.Popen([path, "60"], env=env))
+        return started[-1]
+
+    def end(p):
+        p.kill(), p.wait()
+
+    log_ = root / "home/.config/obs-studio/logs/2026-12-26 12-00-00.txt"
+    log_.parent.mkdir(parents=True)
+    line = lambda what: log_.open("a").write(f"12:00:00.000: ==== {what} ===============================================\n")
+    line("Recording Start")
+    cli("replay", "on")
+    replay = lambda: state("Instant Replay")
+    obs = program("obs")
+    time.sleep(5)
+    assert replay() == "on", "only when asked for"
+    s = json.loads(cli("settings"))
+    change(replay=s["replay"] | {"yields": True})
+    wait(lambda: replay() == "waiting", "it makes room")
+    assert "OBS is recording" in cli("save", ok=False)
+    line("Recording Stop")
+    wait(lambda: replay() == "on", "it goes on")
+    line("Streaming Start")
+    wait(lambda: replay() == "waiting", "for a stream as well")
+    end(obs)
+    wait(lambda: replay() == "on", "OBS crashed")
+    other = program("gpu-screen-recorder")
+    wait(lambda: replay() == "waiting", "another recorder", 15)
+    end(other)
+    wait(lambda: replay() == "on", "its end")
+    # Its own engines don't count, and neither does its own recording.
+    cli("record", "start"), time.sleep(9)
+    assert replay() == "on"
+    cli("record", "stop")
 
 
 @test

@@ -80,6 +80,13 @@ fn behavior(app: &App) -> adw::PreferencesGroup {
         r.set_subtitle(if storage == Storage::Memory { "Fastest, and easy on drives" } else { "Good for long replays, but wears SSDs" });
     });
     group.add(&switch(app, "Clear After Saving", "Avoids clips that overlap", |s| s.replay.clear_after_saving, |s, on| s.replay.clear_after_saving = on));
+    group.add(&switch(
+        app,
+        "Suspend While Others Record",
+        "When OBS records or streams, or another app captures the screen. It starts over afterwards",
+        |s| s.replay.yields,
+        |s, on| s.replay.yields = on,
+    ));
     group
 }
 

@@ -1,9 +1,9 @@
-//! Follows which game is running, for the settings that depend on it.
+//! Follows which game is running, and whether something else records, for the settings that depend on it.
 
 use crate::job::{Job, Order};
 use kinescope_core::engine::{self, Role};
-use kinescope_core::games;
 use kinescope_core::settings::Settings;
+use kinescope_core::{games, others};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -20,6 +20,8 @@ pub struct Play {
     /// Rung when the settings change
     pub again: Arc<Notify>,
     pub missing: u32,
+    /// How often in a row something else was capturing the screen
+    pub seen: u32,
 }
 
 impl Play {
@@ -55,6 +57,10 @@ impl Play {
                 self.replay.send(Order::Restart);
             }
         }
-        self.replay.send(Order::Hold(settings.replay_waits(now.as_deref())));
+        let other = if settings.replay.yields { tokio::task::spawn_blocking(others::capturing).await.ok().flatten() } else { None };
+        self.seen = if other.is_some() { self.seen + 1 } else { 0 };
+        // Something short, like a screenshot, isn't worth losing the replay.
+        let other = other.filter(|o| o.sure || self.seen > 1).map(|o| o.what);
+        self.replay.send(Order::Hold(other.or_else(|| settings.replay_waits(now.as_deref()))));
     }
 }

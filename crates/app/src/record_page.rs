@@ -157,6 +157,18 @@ fn replay(app: &App) -> gtk::Box {
             _ => "Keeps the last moments, ready to save".into(),
         };
         note.set_label(&text);
+        if state != "waiting" {
+            return;
+        }
+        // The service knows why.
+        let (app, note) = (app.clone(), note.clone());
+        glib::spawn_future_local(async move {
+            let Some(client) = app.client() else { return };
+            let why = client.note("replay").await.unwrap_or_default();
+            if app.replay() == "waiting" && !why.is_empty() {
+                note.set_label(&format!("Waiting: {why}"));
+            }
+        });
     });
     card
 }

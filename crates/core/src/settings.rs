@@ -95,11 +95,13 @@ pub struct Replay {
     pub clear_after_saving: bool,
     /// Only runs while a game does
     pub only_in_games: bool,
+    /// Doesn't run while OBS or something else records or streams
+    pub yields: bool,
 }
 
 impl Default for Replay {
     fn default() -> Self {
-        Replay { on: false, seconds: 120, storage: Storage::Memory, clear_after_saving: true, only_in_games: false }
+        Replay { on: false, seconds: 120, storage: Storage::Memory, clear_after_saving: true, only_in_games: false, yields: false }
     }
 }
 
@@ -354,7 +356,7 @@ impl Settings {
     }
 }
 
-fn home() -> PathBuf {
+pub(crate) fn home() -> PathBuf {
     env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| "/".into())
 }
 

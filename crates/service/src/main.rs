@@ -63,7 +63,7 @@ async fn serve() -> Result<(), String> {
     let job = |role| Job::new(role, settings.clone(), game.clone(), tell.clone());
     let (recording, replay, stream) = (job(Role::Recording), job(Role::Replay), job(Role::Stream));
     let (quit, again) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
-    let mut play = play::Play { settings: settings.clone(), game: game.clone(), replay: replay.clone(), again: again.clone(), missing: 0 };
+    let mut play = play::Play { settings: settings.clone(), game: game.clone(), replay: replay.clone(), again: again.clone(), missing: 0, seen: 0 };
     // Before replay starts, as it may have to wait for a game.
     play.look().await;
     tokio::spawn(play.run());
