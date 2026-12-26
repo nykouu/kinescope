@@ -17,7 +17,10 @@ fn sample(dir: &Path, name: &str, video: &str, audio: &str) -> Option<PathBuf> {
     for key in ["title", "handler_name"] {
         c.args(["-metadata:s:a:0", &format!("{key}=Desktop"), "-metadata:s:a:1", &format!("{key}=Mic")]);
     }
-    c.arg(&path);
+    if audio == "pcm_s24le" {
+        c.args(["-bits_per_raw_sample:a", "24"]);
+    }
+    c.env("SVT_LOG", "1").arg(&path);
     match c.status() {
         Ok(s) => {
             assert!(s.success(), "{name}");
@@ -42,17 +45,21 @@ fn cut(from: &Path, info: &Info, cut: &Cut) -> (PathBuf, Info) {
     (to, info)
 }
 
-/// The pitch of a track in the middle of a file.
-fn pitch(path: &Path, track: usize) -> f64 {
+/// One second out of the middle of a track.
+fn samples(path: &Path, track: usize) -> Vec<f32> {
     let map = format!("0:a:{track}");
-    let out = Command::new("ffmpeg")
-        .args(["-v", "error", "-ss", "1", "-i"])
-        .arg(path)
-        .args(["-t", "1", "-map", &map, "-ac", "1", "-f", "f32le", "-"])
-        .output()
-        .unwrap();
-    let samples: Vec<f32> = out.stdout.as_chunks().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
+    let out = Command::new("ffmpeg").args(["-v", "error", "-ss", "1", "-i"]).arg(path).args(["-t", "1", "-map", &map, "-ac", "1", "-f", "f32le", "-"]).output();
+    out.unwrap().stdout.as_chunks().0.iter().map(|b| f32::from_le_bytes(*b)).collect()
+}
+
+fn pitch(path: &Path, track: usize) -> f64 {
+    let samples = samples(path, track);
     samples.windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count() as f64 * 48000.0 / samples.len() as f64
+}
+
+/// How much the first track jumps from one sample to the next. Tones hardly do, noise does.
+fn jumps(path: &Path) -> f32 {
+    samples(path, 0).windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max)
 }
 
 fn near(a: f64, b: f64, by: f64) {
@@ -96,8 +103,9 @@ fn cuts() {
         near(exact.seconds, 3.0, 0.2);
         assert_eq!((exact.video.as_str(), exact.audio.len()), (info.video.as_str(), 2));
 
-        let (_, mixed) = cut(&from, &info, &Cut { start: key, end: 8.0, exact: false, tracks, mix: true });
+        let (mixed_path, mixed) = cut(&from, &info, &Cut { start: key, end: 8.0, exact: false, tracks, mix: true });
         assert_eq!(mixed.audio.len(), 1);
+        assert!(jumps(&mixed_path) < 0.05, "{name} is noise");
         assert_eq!((mixed.audio[0].codec.as_str(), mixed.audio[0].name.as_str()), (info.audio[0].codec.as_str(), "Voice: Zoë = 1 + Game"));
         near(mixed.seconds, 4.0, 0.2);
 

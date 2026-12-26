@@ -143,7 +143,7 @@ pub struct Sound {
 }
 
 fn run(program: &str, args: &[OsString]) -> Result<Vec<u8>, String> {
-    let out = Command::new(program).args(args).stdin(Stdio::null()).output();
+    let out = Command::new(program).args(args).env("SVT_LOG", "1").stdin(Stdio::null()).output();
     let out = out.map_err(|e| if e.kind() == io::ErrorKind::NotFound { format!("{program} is missing. It comes with FFmpeg") } else { e.to_string() })?;
     if !out.status.success() {
         let why = String::from_utf8_lossy(&out.stderr);
@@ -332,7 +332,8 @@ impl Cut {
                 ("ac3", _) => vec!["-c:a", "ac3", "-b:a", "384k"],
                 ("flac", _) => vec!["-c:a", "flac"],
                 ("pcm_s16le", _) => vec!["-c:a", "pcm_s16le"],
-                ("pcm_s24le", _) => vec!["-c:a", "pcm_s24le"],
+                // FFmpeg 6 says 32 bits in MP4 files without the second one, and then there is only noise.
+                ("pcm_s24le", _) => vec!["-c:a", "pcm_s24le", "-bits_per_raw_sample:a", "24"],
                 _ => vec!["-c:a", "aac", "-b:a", "256k"],
             }));
         } else {

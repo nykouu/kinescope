@@ -634,8 +634,10 @@ impl Editor {
         }
         let mut all: Vec<&std::ffi::OsStr> = vec!["ffmpeg".as_ref()];
         all.extend(args.iter().map(|a| a.as_os_str()));
-        let process = gio::Subprocess::newv(&all, gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_MERGE);
-        let process = process.map_err(|_| "FFmpeg is missing".to_owned())?;
+        let launcher = gio::SubprocessLauncher::new(gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_MERGE);
+        // One of the encoders talks a lot, and it isn't about errors.
+        launcher.setenv("SVT_LOG", "1", true);
+        let process = launcher.spawn(&all).map_err(|_| "FFmpeg is missing".to_owned())?;
         self.process.replace(Some(process.clone()));
         let lines = gio::DataInputStream::new(&process.stdout_pipe().expect("asked for"));
         let mut why = String::from("FFmpeg failed");
