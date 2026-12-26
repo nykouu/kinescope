@@ -97,11 +97,13 @@ pub struct Replay {
     pub only_in_games: bool,
     /// Doesn't run while OBS or something else records or streams
     pub yields: bool,
+    /// Also while an app such as Discord or a browser shares the screen
+    pub yields_to_sharing: bool,
 }
 
 impl Default for Replay {
     fn default() -> Self {
-        Replay { on: false, seconds: 120, storage: Storage::Memory, clear_after_saving: true, only_in_games: false, yields: false }
+        Replay { on: false, seconds: 120, storage: Storage::Memory, clear_after_saving: true, only_in_games: false, yields: false, yields_to_sharing: false }
     }
 }
 

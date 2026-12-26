@@ -57,7 +57,11 @@ impl Play {
                 self.replay.send(Order::Restart);
             }
         }
-        let other = if settings.replay.yields { tokio::task::spawn_blocking(others::capturing).await.ok().flatten() } else { None };
+        let other = if settings.replay.yields {
+            tokio::task::spawn_blocking(move || others::capturing(settings.replay.yields_to_sharing)).await.ok().flatten()
+        } else {
+            None
+        };
         self.seen = if other.is_some() { self.seen + 1 } else { 0 };
         // Something short, like a screenshot, isn't worth losing the replay.
         let other = other.filter(|o| o.sure || self.seen > 1).map(|o| o.what);

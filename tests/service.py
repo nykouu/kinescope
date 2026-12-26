@@ -13,6 +13,7 @@ for d in (fake, root / "run", root / "home"):
     d.mkdir(mode=0o700)
 env = {k: v for k, v in os.environ.items() if not k.startswith(("XDG_", "DBUS_", "WAYLAND_"))}
 env |= {"HOME": str(root / "home"), "XDG_RUNTIME_DIR": str(root / "run"), "FAKE_DIR": str(fake), "KINESCOPE_ENGINE": str(root / "gpu-screen-recorder")}
+env["PATH"] = f"{root / 'bin'}:{env['PATH']}"
 # With the real name, by which engines are recognized
 shutil.copy(here / "fake-engine.py", root / "gpu-screen-recorder")
 started = []
@@ -558,6 +559,22 @@ def replay_makes_room_for_others():
     wait(lambda: replay() == "waiting", "another recorder", 15)
     end(other)
     wait(lambda: replay() == "on", "its end")
+    # Discord shares the screen, which counts only when asked for.
+    node = lambda id, class_, client: {"id": id, "type": "PipeWire:Interface:Node", "info": {"state": "running", "props": {"media.class": class_, "client.id": client}}}
+    (fake / "graph").write_text(json.dumps([
+        node(1, "Stream/Output/Video", 9), node(2, "Stream/Input/Video", 3),
+        {"id": 3, "type": "PipeWire:Interface:Client", "info": {"props": {"application.name": "Discord"}}},
+        {"id": 4, "type": "PipeWire:Interface:Link", "info": {"output-node-id": 1, "input-node-id": 2}},
+    ]))
+    (root / "bin/pw-dump").write_text(f"#!/bin/sh\ncat {fake}/graph\n")
+    (root / "bin/pw-dump").chmod(0o755)
+    time.sleep(10)
+    assert replay() == "on", "sharing doesn't count"
+    change(replay=s["replay"] | {"yields": True, "yields_to_sharing": True})
+    wait(lambda: replay() == "waiting", "now it does", 15)
+    assert "Discord is capturing" in cli("save", ok=False)
+    change(replay=s["replay"] | {"yields": True})
+    wait(lambda: replay() == "on", "and not any more")
     # Its own engines don't count, and neither does its own recording.
     cli("record", "start"), time.sleep(9)
     assert replay() == "on"

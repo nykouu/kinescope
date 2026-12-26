@@ -11,6 +11,8 @@ use std::{fs, process};
 /// Programs that do nothing else, by the first 15 letters of their name. That is all the system keeps.
 const RECORDERS: [(&str, &str); 3] = [(ENGINE, "GPU Screen Recorder"), ("wf-recorder", "wf-recorder"), ("wl-screenrec", "wl-screenrec")];
 const ENGINE: &str = "gpu-screen-reco";
+/// Recorders that get the picture from the desktop, like the apps that share the screen
+const THROUGH_DESKTOP: [&str; 4] = ["kooha", "spectacle", "vokoscreenNG", "simplescreenrec"];
 /// Desktops that show small live pictures of windows themselves
 const DESKTOPS: [&str; 5] = ["plasmashell", "kwin_wayland", "kwin_x11", "gnome-shell", "cinnamon"];
 
@@ -22,8 +24,9 @@ pub struct Other {
     pub sure: bool,
 }
 
-/// The first one that is found. Doesn't count engines this process has started.
-pub fn capturing() -> Option<Other> {
+/// The first one that is found. Doesn't count engines this process has started. `sharing`: apps that share the screen,
+/// such as Discord, count as well.
+pub fn capturing(sharing: bool) -> Option<Other> {
     let mut names = HashMap::new();
     for entry in fs::read_dir("/proc").ok()?.flatten() {
         if let Some(pid) = entry.file_name().to_str().and_then(|n| n.parse::<u64>().ok()) {
@@ -44,7 +47,7 @@ pub fn capturing() -> Option<Other> {
     });
     let name = recorder.map(str::to_owned).or_else(|| {
         let out = Command::new("pw-dump").stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
-        watcher(&serde_json::from_slice(&out.stdout).ok()?, &names)
+        watcher(&serde_json::from_slice(&out.stdout).ok()?, &names, sharing)
     })?;
     Some(Other { what: format!("{name} is capturing the screen"), sure: false })
 }
@@ -83,7 +86,7 @@ fn parent(stat: &str) -> Option<u64> {
 }
 
 /// Which program receives a picture of the screen through PipeWire, as Discord, browsers and most recorders do.
-fn watcher(graph: &Value, names: &HashMap<u64, String>) -> Option<String> {
+fn watcher(graph: &Value, names: &HashMap<u64, String>, sharing: bool) -> Option<String> {
     let of = |kind: &'static str| graph.as_array().into_iter().flatten().filter(move |o| o["type"].as_str().is_some_and(|t| t.ends_with(kind)));
     let props = |id: &Value, kind| of(kind).find(|o| o["id"] == *id).map(|o| &o["info"]["props"]);
     let end = |link: &Value, end: &str| {
@@ -112,6 +115,9 @@ fn watcher(graph: &Value, names: &HashMap<u64, String>) -> Option<String> {
         let program = client["pipewire.sec.pid"].as_u64().and_then(|pid| names.get(&pid)).map(String::as_str).unwrap_or_default();
         // Ours would count itself. OBS shows a preview without recording, and is asked in another way. Other engines were found before.
         if program == ENGINE || is_obs(program) || DESKTOPS.contains(&program) {
+            return None;
+        }
+        if !sharing && !THROUGH_DESKTOP.contains(&program) {
             return None;
         }
         let name = client["application.name"].as_str().filter(|n| !n.is_empty()).unwrap_or(program);
@@ -155,9 +161,9 @@ mod tests {
                 {"id": 40, "type": "PipeWire:Interface:Link", "info": {"output-node-id": 32, "input-node-id": 36, "state": "active"}},
             ])
         };
-        let names = HashMap::from([(1, "Discord".to_owned()), (2, "obs".into()), (3, ENGINE.into()), (4, "plasmashell".into())]);
+        let names = HashMap::from([(1, "Discord".to_owned()), (2, "obs".into()), (3, ENGINE.into()), (4, "plasmashell".into()), (5, "kooha".into())]);
         let screen = json!({"media.class": "Stream/Output/Video", "node.name": "kwin-screencast-DP-1"});
-        let who = |g: Value| watcher(&g, &names);
+        let who = |g: Value| watcher(&g, &names, true);
         assert_eq!(who(graph(screen.clone(), "running", "WEBRTC VoiceEngine", 1)).unwrap(), "WEBRTC VoiceEngine");
         assert_eq!(who(graph(screen.clone(), "running", "", 1)).unwrap(), "Discord");
         assert_eq!(who(graph(screen.clone(), "suspended", "Discord", 1)), None);
@@ -167,5 +173,8 @@ mod tests {
         assert_eq!(who(graph(json!({"media.class": "Video/Source", "device.api": "v4l2"}), "running", "Firefox", 1)), None, "a camera");
         assert!(who(graph(json!({"media.class": "Video/Source", "node.name": "xdg-desktop-portal-hyprland"}), "running", "Firefox", 1)).is_some());
         assert_eq!(who(json!([])), None);
+        // Only what records
+        assert_eq!(watcher(&graph(screen.clone(), "running", "Discord", 1), &names, false), None);
+        assert_eq!(watcher(&graph(screen, "running", "Kooha", 5), &names, false).unwrap(), "Kooha");
     }
 }

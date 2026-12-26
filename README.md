@@ -107,10 +107,11 @@ minute is left to save its last moments.
 ### Next to OBS and others
 
 With *Suspend While Others Record*, on the Instant Replay page, replay stops while OBS
-records or streams, and starts over when that ends. The same goes for other recorders
-and for apps that share the screen through the desktop, such as Discord or a browser.
+records or streams, and starts over when that ends. The same goes for other recorders.
+*Also While Sharing the Screen* adds apps that share the screen, such as Discord or a
+browser. It is off until switched on.
 OBS counts only while it really records or streams, which Kinescope reads from its log.
-For apps that share the screen, `pw-dump` is needed, which comes with PipeWire.
+For those, and for recorders that ask the desktop for the screen, `pw-dump` is needed, which comes with PipeWire.
 
 ## Sleep
 

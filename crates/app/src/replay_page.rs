@@ -83,10 +83,19 @@ fn behavior(app: &App) -> adw::PreferencesGroup {
     group.add(&switch(
         app,
         "Suspend While Others Record",
-        "When OBS records or streams, or another app captures the screen. It starts over afterwards",
+        "When OBS or another recorder records or streams. It starts over afterwards",
         |s| s.replay.yields,
         |s, on| s.replay.yields = on,
     ));
+    let sharing = switch(
+        app,
+        "Also While Sharing the Screen",
+        "In apps such as Discord, or in a browser",
+        |s| s.replay.yields_to_sharing,
+        |s, on| s.replay.yields_to_sharing = on,
+    );
+    group.add(&sharing);
+    app.watch(move |app| sharing.set_sensitive(app.settings().replay.yields));
     group
 }
 
