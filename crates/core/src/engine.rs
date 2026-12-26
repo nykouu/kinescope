@@ -189,7 +189,11 @@ pub fn arguments(s: &Settings, role: Role, adjust: Option<Adjust>, output: &Path
         Some(Adjust::Shrink { width, height }) => opt("-s", format!("{width}x{height}").into()),
         None => {}
     }
-    let video = if f.ten_bit { format!("{}_10bit", f.video.id()) } else { f.video.id().into() };
+    let video = match f {
+        Format { hdr: true, .. } => format!("{}_hdr", f.video.id()),
+        Format { ten_bit: true, .. } => format!("{}_10bit", f.video.id()),
+        _ => f.video.id().into(),
+    };
     opt("-c", f.container.id().into());
     opt("-k", video.into());
     opt("-ac", f.audio.id().into());
@@ -334,6 +338,8 @@ mod tests {
         s.format.ten_bit = true;
         let a = args(&s, Role::Replay);
         assert!(a.contains("-k av1_10bit") && a.contains("-a name:Desktop|default_output -a name:Microphone|default_input -r 120 -replay-storage ram"));
+        s.format.hdr = true;
+        assert!(args(&s, Role::Recording).contains("-k av1_hdr"));
         s.merge_tracks = true;
         assert!(args(&s, Role::Recording).contains("-a name:Desktop + Microphone|default_output|default_input -v"));
         s.merge_tracks = false;

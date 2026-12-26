@@ -223,6 +223,7 @@ pub struct Info {
     start: f64,
     pub video: String,
     ten_bit: bool,
+    pub hdr: bool,
     pub width: u32,
     pub height: u32,
     pub fps: f64,
@@ -285,6 +286,7 @@ fn parse_info(json: &[u8]) -> Option<Info> {
         start: number(&v["format"]["start_time"]).unwrap_or_default(),
         video: video["codec_name"].as_str()?.into(),
         ten_bit: video["pix_fmt"].as_str().is_some_and(|p| p.contains("10")),
+        hdr: video["color_transfer"] == "smpte2084",
         width: video["width"].as_u64()? as u32,
         height: video["height"].as_u64()? as u32,
         fps: fps.filter(|f| f.is_finite() && *f > 0.0).unwrap_or(60.0),
@@ -292,8 +294,19 @@ fn parse_info(json: &[u8]) -> Option<Info> {
     })
 }
 
+/// Makes ordinary colors of HDR, which would look pale otherwise. Not every FFmpeg has the filters for it.
+const TONES: &str = "zscale=t=linear:npl=200,format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p";
+
 /// A picture of a moment, as JPEG.
-pub fn frame(path: &Path, at: f64, height: u32) -> Result<Vec<u8>, String> {
+pub fn frame(path: &Path, at: f64, height: u32, hdr: bool) -> Result<Vec<u8>, String> {
+    let scale = format!("scale=-2:{height}");
+    if hdr {
+        return picture(path, at, &format!("{scale},{TONES}")).or_else(|_| picture(path, at, &scale));
+    }
+    picture(path, at, &scale)
+}
+
+fn picture(path: &Path, at: f64, filter: &str) -> Result<Vec<u8>, String> {
     let mut args = strings(&["-v", "error"]);
     // Pictures have no time.
     if at > 0.0 {
@@ -307,7 +320,7 @@ pub fn frame(path: &Path, at: f64, height: u32) -> Result<Vec<u8>, String> {
         "-frames:v",
         "1",
         "-vf",
-        &format!("scale=-2:{height}"),
+        filter,
         "-c:v",
         "mjpeg",
         "-q:v",
@@ -333,9 +346,9 @@ pub fn preview(clip: &Clip) -> Result<(Vec<u8>, f64), String> {
     if let Some(known) = kept() {
         return Ok(known);
     }
-    let seconds = if clip.kind == Kind::Screenshot { 0.0 } else { info(&clip.path)?.seconds };
+    let (seconds, hdr) = if clip.kind == Kind::Screenshot { (0.0, false) } else { info(&clip.path).map(|i| (i.seconds, i.hdr))? };
     // Not the very beginning, which is often a menu or black.
-    let data = frame(&clip.path, seconds * 0.4, 270).or_else(|_| frame(&clip.path, 0.0, 270))?;
+    let data = frame(&clip.path, seconds * 0.4, 270, hdr).or_else(|_| frame(&clip.path, 0.0, 270, hdr))?;
     let _ = fs::create_dir_all(cache_dir());
     let _ = fs::write(&picture, &data);
     let _ = fs::write(&length, seconds.to_string());
@@ -448,11 +461,15 @@ impl Cut {
         let (rate, most, buffer) = (rate(1.0), rate(1.4), rate(2.0));
         let filter = format!("scale=-2:{},fps={}", fit.height, fit.fps);
         let encoders: [&[&str]; 2] = [&["h264_nvenc", "-preset", "p6", "-rc", "vbr"], &["libx264", "-preset", "medium"]];
-        let one = |e: &&[&str]| {
-            let all = [*e, &["-b:v", &rate, "-maxrate", &most, "-bufsize", &buffer, "-vf", &filter, "-pix_fmt", "yuv420p"]].concat();
+        let one = |e: &[&str], filter: &str| {
+            let all = [e, &["-b:v", &rate, "-maxrate", &most, "-bufsize", &buffer, "-vf", filter, "-pix_fmt", "yuv420p"]].concat();
             self.arguments(from, info, to, &all)
         };
-        encoders.iter().map(one).collect()
+        let mut ways: Vec<_> = encoders.iter().map(|e| one(e, &filter)).collect();
+        if info.hdr {
+            ways.splice(0..0, encoders.iter().map(|e| one(e, &format!("{filter},{TONES}"))));
+        }
+        ways
     }
 
     fn arguments(&self, from: &Path, info: &Info, to: &Path, video: &[&str]) -> Vec<OsString> {
@@ -495,6 +512,9 @@ impl Cut {
         if video != ["copy"] && info.ten_bit && !small {
             add(&["-pix_fmt", if video[0].ends_with("nvenc") { "p010le" } else { "yuv420p10le" }]);
         }
+        if video != ["copy"] && info.hdr && !small {
+            add(&["-color_primaries", "bt2020", "-color_trc", "smpte2084", "-colorspace", "bt2020nc"]);
+        }
         // Otherwise some players don't take the file.
         if info.video == "hevc" && !small && !to.extension().is_some_and(|e| e == "mkv" || e == "ts") {
             add(&["-tag:v", "hvc1"]);
@@ -515,6 +535,20 @@ impl Cut {
         a.push(file(to));
         a
     }
+}
+
+/// Mixes audio tracks into a file of their own, to listen to them before cutting. As FFmpeg's arguments
+pub fn listen(from: &Path, tracks: &[usize], to: &Path) -> Vec<OsString> {
+    let mut a = strings(&["-v", "error", "-nostdin", "-y", "-i"]);
+    a.push(file(from));
+    let all: String = tracks.iter().map(|i| format!("[0:a:{i}]")).collect();
+    // Filled up at the beginning, so that it starts together with the picture
+    let filter =
+        format!("{all}amix=inputs={}:normalize=0:dropout_transition=0,alimiter=limit=0.97:level=0,aresample=48000:async=1:first_pts=0[mix]", tracks.len());
+    a.extend(strings(&["-filter_complex", &filter, "-map", "[mix]", "-ac", "2", "-c:a", "flac", "-sample_fmt", "s16", "-compression_level", "0"]));
+    a.extend(strings(&["-f", "matroska"]));
+    a.push(file(to));
+    a
 }
 
 /// The folder for what is cut out of this clip, with the same game.
@@ -605,7 +639,7 @@ mod tests {
 
     #[test]
     fn fitting_a_size() {
-        let info = Info { seconds: 600.0, start: 0.0, video: "h264".into(), ten_bit: false, width: 2560, height: 1440, fps: 60.0, audio: vec![] };
+        let info = Info { seconds: 600.0, start: 0.0, video: "h264".into(), ten_bit: false, hdr: false, width: 2560, height: 1440, fps: 60.0, audio: vec![] };
         let cut =
             |seconds: f64, mb: u64| Cut { start: 0.0, end: seconds, exact: true, tracks: vec![(0, String::new())], mix: false, limit: Some(mb * 1_000_000) };
         let fit = |s, mb| cut(s, mb).fit(&info, 1.0);

@@ -21,6 +21,8 @@ pub struct State {
     pub saves: Cell<u32>,
     /// How often a stream key was changed
     pub keys: Cell<u32>,
+    /// The gallery's
+    pub search: RefCell<Option<gtk::SearchEntry>>,
     /// Opens a tab, and a page of the settings
     pub navigate: RefCell<Option<Navigate>>,
     pub window: adw::ApplicationWindow,
@@ -47,6 +49,7 @@ impl App {
             sending: Cell::new(0),
             saves: Cell::new(0),
             keys: Cell::new(0),
+            search: RefCell::default(),
             navigate: RefCell::default(),
             window,
             toasts,

@@ -31,7 +31,8 @@ kinescope-cli help
 The desktop asks once which screen to record. `kinescope-cli choose-screen` lets
 it ask again. For shortcuts, bind these commands in the desktop's settings.
 
-Settings are in `~/.config/kinescope/settings.json`.
+Settings are in `~/.config/kinescope/settings.json`. Under General they can be exported,
+imported and reset. Ctrl+? shows the keys that work in the window.
 
 ### Recording a display by name, or an area
 
@@ -43,6 +44,8 @@ every time:
 ```bash
 sudo setcap cap_sys_admin+ep ~/.local/lib/kinescope/gsr-kms-server
 ```
+
+HDR works only this way, with HEVC or AV1, as the desktop passes on ordinary colors.
 
 ## Overlay and shortcuts
 
@@ -79,7 +82,8 @@ all there is, without a database. It can be switched off under Folders.
 The trim editor saves the chosen part as a new clip and never changes the original.
 *Fast* copies the picture as it is, so it can only start at a key frame, usually up to two
 seconds earlier. *Exact* encodes it again, on an NVIDIA card if there is one. Audio tracks
-can be left out, put in another order, renamed, or mixed into one. For chats and sites
+can be left out, put in another order, renamed, or mixed into one, and the preview plays
+those that are on. For chats and sites
 with a limit, a clip can also be made to stay below 10, 20, 50 or 100 MB.
 
 ## Streaming

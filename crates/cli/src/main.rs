@@ -71,6 +71,9 @@ trait Service {
 }
 
 fn main() -> ExitCode {
+    // Ends quietly when the output isn't wanted any more, as with | head. Rust would call that an error.
+    // SAFETY: nothing else runs yet.
+    unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
     let args: Vec<String> = std::env::args().skip(1).collect();
     match run(&args.iter().map(String::as_str).collect::<Vec<_>>()) {
         Ok(()) => ExitCode::SUCCESS,

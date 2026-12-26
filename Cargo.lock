@@ -711,6 +711,7 @@ name = "kinescope-cli"
 version = "0.1.0"
 dependencies = [
  "kinescope-core",
+ "libc",
  "serde_json",
  "zbus 5.19.0",
 ]

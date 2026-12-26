@@ -54,6 +54,13 @@ struct State {
     /// The most the file may have, in megabytes
     limit: Cell<Option<u64>>,
     tracks: RefCell<Vec<Track>>,
+    /// Plays next to the silent picture, unless that has the right sound by itself.
+    sound: RefCell<Option<gtk::MediaFile>>,
+    sound_file: RefCell<Option<PathBuf>>,
+    mixing: RefCell<Option<gio::Subprocess>>,
+    /// Counts changes of the tracks, and starts of playing
+    sound_turn: Cell<u32>,
+    play_turn: Cell<u32>,
     strip: gtk::DrawingArea,
     play: gtk::Button,
     time: gtk::Label,
@@ -99,6 +106,16 @@ pub fn open(app: &App, path: &Path, saved: impl Fn() + 'static) {
     });
 }
 
+/// For the sound of clips that are being looked at
+fn listen_folder() -> PathBuf {
+    kinescope_core::settings::cache_dir().with_file_name("listen")
+}
+
+/// Removes what a crash may have left.
+pub fn tidy() {
+    let _ = std::fs::remove_dir_all(listen_folder());
+}
+
 fn tenths(t: f64) -> String {
     // Rounded down like the clock, but 2.3 may be a little less than that.
     let t = t + 0.0005;
@@ -123,6 +140,11 @@ impl Editor {
             exact: Cell::default(),
             mix: Cell::default(),
             limit: Cell::default(),
+            sound: RefCell::default(),
+            sound_file: RefCell::default(),
+            mixing: RefCell::default(),
+            sound_turn: Cell::default(),
+            play_turn: Cell::default(),
             strip: gtk::DrawingArea::builder().css_classes(["k-timeline"]).content_height(60).hexpand(true).build(),
             play: button("media-playback-start-symbolic", "Play (Space)"),
             time: gtk::Label::builder().css_classes(["numeric"]).build(),
@@ -195,6 +217,7 @@ impl Editor {
             }
             me.media.pause();
             me.media.clear();
+            me.stop_mixing();
             glib::Propagation::Proceed
         });
         e.show_times();
@@ -232,6 +255,9 @@ impl Editor {
         });
         let me = self.clone();
         self.media.connect_playing_notify(move |m| {
+            if let Some(s) = me.sound.borrow().as_ref().filter(|_| !m.is_playing()) {
+                s.pause();
+            }
             me.play.set_icon_name(if m.is_playing() { "media-playback-pause-symbolic" } else { "media-playback-start-symbolic" });
             me.play.set_tooltip_text(Some(if m.is_playing() { "Pause (Space)" } else { "Play (Space)" }));
         });
@@ -277,7 +303,126 @@ impl Editor {
         if self.position.get() < self.start.get() || self.position.get() > self.end.get() - 0.05 {
             self.go(self.start.get());
         }
-        self.media.play();
+        self.start();
+    }
+
+    /// Plays from the position. With a sound of its own, both have to get there first.
+    fn start(&self) {
+        let turn = self.play_turn.get() + 1;
+        self.play_turn.set(turn);
+        let Some(sound) = self.sound.borrow().clone() else { return self.media.play() };
+        self.media.pause();
+        // Even when it isn't playing any more: one that ran to its end only plays again after this.
+        sound.pause();
+        let me = self.clone();
+        glib::spawn_future_local(async move {
+            let ready = |m: &gtk::MediaFile| m.is_prepared() && !m.is_seeking();
+            for _ in 0..200 {
+                if ready(&me.media) && ready(&sound) {
+                    break;
+                }
+                glib::timeout_future(Duration::from_millis(10)).await;
+            }
+            sound.seek((me.position.get() * 1e6) as i64);
+            for _ in 0..200 {
+                if ready(&sound) {
+                    break;
+                }
+                glib::timeout_future(Duration::from_millis(10)).await;
+            }
+            if me.play_turn.get() == turn && me.window.is_visible() && me.position.get() < me.end.get() - 0.05 {
+                sound.play();
+                me.media.play();
+            }
+        });
+    }
+
+    /// Mixes the tracks that are on, so that the preview sounds like the new clip.
+    fn mix_sound(&self) {
+        self.stop_mixing();
+        let mut on: Vec<usize> = self.tracks.borrow().iter().filter(|t| t.on).map(|t| t.index).collect();
+        on.sort_unstable();
+        let playing = self.media.is_playing();
+        // The picture's file plays its first track.
+        self.media.set_muted(on != [0]);
+        if on.is_empty() || on == [0] || self.still.get() {
+            return;
+        }
+        let (me, turn) = (self.clone(), self.sound_turn.get());
+        glib::spawn_future_local(async move {
+            // Several switches in a row are one change.
+            glib::timeout_future(Duration::from_millis(200)).await;
+            if me.sound_turn.get() != turn {
+                return;
+            }
+            let to = listen_folder().join(format!("{}-{turn}.mka", glib::uuid_string_random()));
+            let done = me.mix_to(&on, &to).await;
+            if me.sound_turn.get() == turn {
+                match done {
+                    Ok(()) => {
+                        let sound = gtk::MediaFile::for_filename(&to);
+                        let m = me.clone();
+                        // Loads when it is asked for the first time.
+                        sound.connect_error_notify(move |s| {
+                            if s.error().is_some() {
+                                m.first_track_only();
+                            }
+                        });
+                        let _ = sound.is_prepared();
+                        for _ in 0..200 {
+                            if sound.is_prepared() || sound.error().is_some() {
+                                break;
+                            }
+                            glib::timeout_future(Duration::from_millis(10)).await;
+                        }
+                        if me.sound_turn.get() == turn && sound.error().is_none() {
+                            me.sound.replace(Some(sound));
+                            if playing || me.media.is_playing() {
+                                me.start();
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("editor: {e}");
+                        me.first_track_only();
+                    }
+                }
+            }
+            if me.sound_turn.get() == turn && me.sound.borrow().is_some() {
+                me.sound_file.replace(Some(to));
+            } else {
+                let _ = std::fs::remove_file(to);
+            }
+        });
+    }
+
+    fn first_track_only(&self) {
+        self.sound.replace(None);
+        self.media.set_muted(false);
+    }
+
+    fn stop_mixing(&self) {
+        self.sound_turn.set(self.sound_turn.get() + 1);
+        if let Some(p) = self.mixing.take() {
+            p.force_exit();
+        }
+        if let Some(s) = self.sound.take() {
+            s.pause();
+            s.clear();
+        }
+        if let Some(file) = self.sound_file.take() {
+            let _ = std::fs::remove_file(file);
+        }
+    }
+
+    async fn mix_to(&self, tracks: &[usize], to: &Path) -> Result<(), String> {
+        std::fs::create_dir_all(listen_folder()).map_err(|e| e.to_string())?;
+        let args = clips::listen(&self.path, tracks, to);
+        let mut all: Vec<&std::ffi::OsStr> = vec!["ffmpeg".as_ref()];
+        all.extend(args.iter().map(|a| a.as_os_str()));
+        let process = gio::Subprocess::newv(&all, gio::SubprocessFlags::NONE).map_err(|_| "FFmpeg is missing".to_owned())?;
+        self.mixing.replace(Some(process.clone()));
+        process.wait_check_future().await.map_err(|e| e.to_string())
     }
 
     fn go(&self, to: f64) {
@@ -287,11 +432,15 @@ impl Editor {
         // Not the very end, where there is no picture any more
         let to = to.min(self.info.seconds - 1.0 / self.info.fps).max(0.0);
         self.next.set(Some(to));
+        let again = self.media.is_playing() && self.sound.borrow().is_some();
         if self.still.get() {
             self.fetch();
         } else if !self.media.is_seeking() {
             self.next.set(None);
             self.media.seek((to * 1e6) as i64);
+        }
+        if again {
+            self.start();
         }
     }
 
@@ -302,8 +451,8 @@ impl Editor {
         let me = self.clone();
         glib::spawn_future_local(async move {
             while let Some(t) = me.next.take() {
-                let path = me.path.clone();
-                let data = gio::spawn_blocking(move || clips::frame(&path, t, 720)).await;
+                let (path, hdr) = (me.path.clone(), me.info.hdr);
+                let data = gio::spawn_blocking(move || clips::frame(&path, t, 720, hdr)).await;
                 if let Some(texture) = data.ok().and_then(Result::ok).and_then(|d| gdk::Texture::from_bytes(&glib::Bytes::from_owned(d)).ok()) {
                     me.picture.set_paintable(Some(&texture));
                 }
@@ -316,6 +465,12 @@ impl Editor {
         let keys = gtk::EventControllerKey::new();
         let me = self.clone();
         keys.connect_key_pressed(move |_, key, _, modifiers| {
+            if key == gdk::Key::s && modifiers.contains(gdk::ModifierType::CONTROL_MASK) {
+                if !me.saving.get() {
+                    me.export();
+                }
+                return glib::Propagation::Stop;
+            }
             if modifiers.intersects(gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::ALT_MASK) || me.window.visible_dialog().is_some() {
                 return glib::Propagation::Proceed;
             }
@@ -363,12 +518,12 @@ impl Editor {
         let pictures: Vec<_> =
             (0..FRAMES).map(|_| gtk::Picture::builder().content_fit(gtk::ContentFit::Cover).height_request(60).width_request(8).build()).collect();
         pictures.iter().for_each(|p| frames.append(p));
-        let (path, seconds) = (self.path.clone(), self.info.seconds);
+        let (path, seconds, hdr) = (self.path.clone(), self.info.seconds, self.info.hdr);
         glib::spawn_future_local(async move {
             for (i, p) in pictures.iter().enumerate() {
                 let path = path.clone();
                 let at = seconds * (i as f64 + 0.5) / FRAMES as f64;
-                let data = gio::spawn_blocking(move || clips::frame(&path, at, 120)).await;
+                let data = gio::spawn_blocking(move || clips::frame(&path, at, 120, hdr)).await;
                 if p.root().is_none() && i > 0 {
                     return;
                 }
@@ -475,9 +630,6 @@ impl Editor {
             group.add(&adw::ActionRow::builder().title("No Sound").subtitle("This clip has only a picture").build());
             return group;
         }
-        if self.info.audio.len() > 1 {
-            group.set_description(Some("The preview plays the first track."));
-        }
         let mix = adw::SwitchRow::builder().title("Mix Into One Track").subtitle("For places that only play the first one").build();
         let list: Rc<RefCell<Option<Tracks>>> = Rc::default();
         let (me, l, m) = (self.clone(), list.clone(), mix.clone());
@@ -504,8 +656,9 @@ impl Editor {
                 l.show(items);
             }
         });
-        let (me, s) = (self.clone(), show.clone());
+        let (me, m2, s) = (self.clone(), self.clone(), show.clone());
         *list.borrow_mut() = Some(Tracks::new(&group, false, move |edit| {
+            let changed = matches!(edit, Edit::Switch(..));
             {
                 let mut t = me.tracks.borrow_mut();
                 match edit {
@@ -519,8 +672,14 @@ impl Editor {
                 }
             }
             s();
+            if changed {
+                m2.mix_sound();
+            }
         }));
         show();
+        if self.info.audio.len() > 1 {
+            self.mix_sound();
+        }
         let me = self.clone();
         mix.connect_active_notify(move |m| {
             me.mix.set(m.is_active());

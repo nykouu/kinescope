@@ -12,6 +12,7 @@ mod overlay_page;
 mod record_page;
 mod replay_page;
 mod settings_page;
+mod shortcuts;
 mod stream_page;
 mod tracks;
 mod widgets;
@@ -27,7 +28,9 @@ const ID: &str = "io.github.nykouu.Kinescope";
 fn main() -> glib::ExitCode {
     gio::resources_register_include!("kinescope.gresource").expect("built in");
     let gtk_app = adw::Application::builder().application_id(ID).flags(gio::ApplicationFlags::HANDLES_COMMAND_LINE).build();
-    gtk_app.connect_startup(|_| {
+    gtk_app.connect_startup(|app| {
+        shortcuts::set_up(app);
+        editor::tidy();
         let css = gtk::CssProvider::new();
         css.load_from_string(include_str!("style.css"));
         gtk::style_context_add_provider_for_display(&gtk::gdk::Display::default().expect("a display"), &css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
@@ -62,6 +65,7 @@ fn open(gtk_app: &adw::Application) -> App {
 
     let menu = gio::Menu::new();
     let main = gio::Menu::new();
+    main.append(Some("Keyboard Shortcuts"), Some("app.shortcuts"));
     main.append(Some("About Kinescope"), Some("win.about"));
     menu.append_section(None, &main);
     let end = gio::Menu::new();
@@ -125,6 +129,7 @@ fn open(gtk_app: &adw::Application) -> App {
         act.connect_activate(move |_, _| f(&a));
         window.add_action(&act);
     };
+    shortcuts::actions(&app);
     action("about", Box::new(about));
     action(
         "quit",

@@ -68,6 +68,8 @@ pub struct Format {
     pub video: Video,
     pub audio: Audio,
     pub ten_bit: bool,
+    /// Bright highlights as on an HDR display. More than 10-bit color, and only for displays recorded by name.
+    pub hdr: bool,
 }
 
 impl Default for Format {
@@ -86,6 +88,7 @@ impl Format {
             self.audio = self.container.audio()[0];
         }
         self.ten_bit &= self.video.has_ten_bit();
+        self.hdr &= self.video.has_ten_bit();
         self
     }
 
@@ -94,7 +97,15 @@ impl Format {
     }
 
     pub fn summary(&self) -> String {
-        format!("{}, {}{} and {}", self.container.label(), self.video.label(), if self.ten_bit { " 10-bit" } else { "" }, self.audio.label())
+        format!("{}, {}{} and {}", self.container.label(), self.video.label(), self.depth(), self.audio.label())
+    }
+
+    fn depth(&self) -> &'static str {
+        match self {
+            Format { hdr: true, .. } => " HDR",
+            Format { ten_bit: true, .. } => " 10-bit",
+            _ => "",
+        }
     }
 
     pub fn works_with(&self) -> [(Target, Result<(), &'static str>); 4] {
@@ -113,7 +124,7 @@ impl Preset {
             Preset::Small => (Container::Mp4, Video::Av1, Audio::Opus),
             Preset::Archive => (Container::Mkv, Video::Hevc, Audio::Flac),
         };
-        Format { container, video, audio, ten_bit: false }
+        Format { container, video, audio, ten_bit: false, hdr: false }
     }
 }
 
@@ -143,7 +154,8 @@ impl Target {
             Target::Browsers => {
                 fail(!matches!(f.container, Container::Mp4 | Container::Webm), "Needs MP4 or WebM")?;
                 fail(f.video == Video::Hevc, "HEVC does not play in every browser")?;
-                fail(f.audio.is_pcm() || f.audio == Audio::Ac3, "The audio may be silent")
+                fail(f.audio.is_pcm() || f.audio == Audio::Ac3, "The audio may be silent")?;
+                fail(f.hdr, "HDR may look pale")
             }
             Target::Phones => {
                 fail(f.container != Container::Mp4, "Needs MP4")?;
@@ -155,7 +167,7 @@ impl Target {
                 fail(f.container != Container::Mp4, "Needs MP4 for AV1")?;
                 fail(!(f.audio.is_pcm() || matches!(f.audio, Audio::Flac | Audio::Mp3)), "Needs PCM, FLAC or MP3 audio")
             }
-            Target::Kdenlive => Ok(()),
+            Target::Kdenlive => fail(f.hdr, "HDR may look pale"),
         }
     }
 }
@@ -177,10 +189,10 @@ mod tests {
         for &container in Container::ALL {
             for &video in Video::ALL {
                 for &audio in Audio::ALL {
-                    let f = Format { container, video, audio, ten_bit: true }.fitted();
+                    let f = Format { container, video, audio, ten_bit: true, hdr: true }.fitted();
                     assert_eq!(f.container, container);
                     assert!(container.video().contains(&f.video) && container.audio().contains(&f.audio));
-                    assert_eq!(f.ten_bit, f.video.has_ten_bit());
+                    assert_eq!((f.ten_bit, f.hdr), (f.video.has_ten_bit(), f.video.has_ten_bit()));
                 }
             }
         }

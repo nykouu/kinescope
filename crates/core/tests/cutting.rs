@@ -87,7 +87,7 @@ fn cuts() {
         let info = clips::info(&from).unwrap();
         near(info.seconds, 10.0, 0.1);
         assert_eq!(info.audio.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["Desktop", "Mic", ""], "{name}");
-        assert!(clips::frame(&from, 5.0, 90).unwrap().starts_with(&[0xff, 0xd8]));
+        assert!(clips::frame(&from, 5.0, 90, false).unwrap().starts_with(&[0xff, 0xd8]));
 
         let key = clips::key_frame(&from, &info, 5.0).unwrap();
         near(key, 4.0, 0.05);
@@ -123,5 +123,34 @@ fn cuts() {
         let (_, silent) = cut(&from, &info, &Cut { start: 0.0, end: 3.0, exact: false, tracks: vec![], mix: false, limit: None });
         assert!(silent.audio.is_empty());
     }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn listening_and_hdr() {
+    let dir = std::env::temp_dir().join(format!("kinescope-hdr-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let Some(from) = sample(&dir, "sound.mp4", "libx264", "aac") else { return eprintln!("FFmpeg is missing") };
+    let mix = dir.join("mix.mka");
+    assert!(Command::new("ffmpeg").args(clips::listen(&from, &[2], &mix)).status().unwrap().success());
+    near(pitch(&mix, 0), 1200.0, 15.0);
+    assert!(Command::new("ffmpeg").args(clips::listen(&from, &[0, 2], &mix)).status().unwrap().success());
+    let loud = |p: &Path, t| samples(p, t).iter().map(|s| f64::from(s * s)).sum::<f64>();
+    near(loud(&mix, 0) / loud(&from, 0), 2.0, 0.1);
+
+    // White at 1000 nits, as an HDR display shows a light
+    let from = dir.join("hdr.mp4");
+    let made = Command::new("ffmpeg")
+        .args(["-v", "error", "-y", "-f", "lavfi", "-i", "color=0x606060:s=320x180:r=30:d=4", "-c:v", "libx265", "-x265-params", "log-level=error"])
+        .args(["-pix_fmt", "yuv420p10le", "-color_primaries", "bt2020", "-color_trc", "smpte2084", "-colorspace", "bt2020nc"])
+        .arg(&from)
+        .status();
+    assert!(made.unwrap().success());
+    let info = clips::info(&from).unwrap();
+    assert!(info.hdr);
+    assert!(clips::frame(&from, 1.0, 90, true).unwrap().starts_with(&[0xff, 0xd8]));
+    let whole = Cut { start: 1.0, end: 3.0, exact: true, tracks: vec![], mix: false, limit: None };
+    assert!(cut(&from, &info, &whole).1.hdr, "stays HDR");
+    assert!(!cut(&from, &info, &Cut { limit: Some(10_000_000), ..whole }).1.hdr, "ordinary colors for sharing");
     std::fs::remove_dir_all(dir).unwrap();
 }

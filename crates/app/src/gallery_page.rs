@@ -93,6 +93,7 @@ pub fn build(app: &App) -> gtk::Widget {
     }));
 
     let search = gtk::SearchEntry::builder().placeholder_text("Search Clips").hexpand(true).build();
+    *app.search.borrow_mut() = Some(search.clone());
     let me = g.clone();
     search.connect_search_changed(move |e| {
         *me.text.borrow_mut() = e.text().trim().to_lowercase();

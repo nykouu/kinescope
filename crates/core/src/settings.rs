@@ -251,9 +251,29 @@ impl Settings {
         serde_json::from_str::<Settings>(text).map(Settings::checked)
     }
 
+    /// Settings from a file that somebody exported, maybe on another computer. Folders that can't exist here are left out,
+    /// and are the second part.
+    pub fn import(text: &str) -> Result<(Self, Vec<PathBuf>), String> {
+        // Every setting has a default, so any file with braces would do otherwise.
+        let known = serde_json::from_str::<serde_json::Value>(text).is_ok_and(|v| v["format"].is_object() && v["source"].is_object());
+        if !known {
+            return Err("This is not a file with Kinescope’s settings".into());
+        }
+        let mut s = Self::parse(text).map_err(|e| format!("The file does not fit this version of Kinescope: {e}"))?;
+        let mut missing = Vec::new();
+        for f in [&mut s.recordings_folder, &mut s.replays_folder, &mut s.screenshots_folder, &mut s.trimmed_folder] {
+            if let Some(p) = f.take_if(|p| !p.is_dir() && !p.parent().is_some_and(Path::is_dir)) {
+                missing.push(p);
+            }
+        }
+        Ok((s, missing))
+    }
+
     /// Brings values the engine would refuse back into range.
     pub fn checked(mut self) -> Self {
         self.format = self.format.fitted();
+        // What the desktop passes on has no HDR.
+        self.format.hdr &= self.source != Source::Ask;
         self.fps = self.fps.clamp(1, 500);
         self.replay.seconds = self.replay.seconds.clamp(2, 86400);
         self.names = self.names.filter(|n| !n.trim().is_empty() && n.trim() != crate::names::PATTERN);
@@ -420,6 +440,28 @@ mod tests {
         assert_eq!((s.format.container, s.format.audio), (Container::Mov, Audio::Pcm24));
         assert_eq!(Settings::parse(&s.to_json()).unwrap(), s);
         assert_eq!(Settings::parse("{}").unwrap(), Settings::default());
+    }
+
+    #[test]
+    fn importing() {
+        let mut s = Settings { fps: 144, replays_folder: Some("/not/here/at all".into()), recordings_folder: Some("/clips".into()), ..Default::default() };
+        let (new, missing) = Settings::import(&s.to_json()).unwrap();
+        assert_eq!(missing, [PathBuf::from("/not/here/at all")]);
+        s.replays_folder = None;
+        assert_eq!(new, s);
+        for bad in ["", "{}", "[1]", r#"{"format": 3, "source": {}}"#, r#"{"format": {"video": "h999"}, "source": {"kind": "ask"}}"#] {
+            assert!(Settings::import(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn hdr_needs_a_display_by_name() {
+        let mut s = Settings { source: Source::Display { name: "DP-1".into() }, ..Default::default() };
+        s.format.video = crate::format::Video::Hevc;
+        s.format.hdr = true;
+        assert!(s.clone().checked().format.hdr);
+        s.source = Source::Ask;
+        assert!(!s.checked().format.hdr);
     }
 
     #[test]

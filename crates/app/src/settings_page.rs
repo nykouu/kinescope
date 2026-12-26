@@ -1,10 +1,12 @@
 //! Everything that can be set, in one place.
 
 use crate::app::App;
-use crate::widgets::{group, page, switch};
+use crate::widgets::{group, page, row, switch};
 use crate::{audio_page, folders, format_page, games_page, overlay_page, replay_page, stream_page};
 use adw::prelude::*;
+use gtk::gio;
 use kinescope_core::autostart;
+use kinescope_core::settings::Settings;
 
 type Page = (&'static str, &'static str, fn(&App) -> gtk::Widget);
 const PAGES: [Page; 8] = [
@@ -81,5 +83,61 @@ fn general(app: &App) -> gtk::Widget {
     background.add(&login);
     background.add(&switch(app, "Tray Icon", "With a red dot while recording, streaming or keeping a replay", |s| s.tray, |s, on| s.tray = on));
     background.add(&switch(app, "Notifications", "When a clip is saved or something goes wrong", |s| s.notifications, |s, on| s.notifications = on));
-    page(&[background.upcast_ref()]).upcast()
+    page(&[background.upcast_ref(), backup(app).upcast_ref()]).upcast()
+}
+
+fn backup(app: &App) -> adw::PreferencesGroup {
+    let group = group("Backup");
+    let button = |label: &str| gtk::Button::builder().label(label).valign(gtk::Align::Center).build();
+    let (save, load, reset) = (button("Export…"), button("Import…"), button("Reset"));
+    let file = row("Settings File", "To keep, or for another computer. Stream keys are not in it", &load);
+    file.add_suffix(&save);
+    group.add(&file);
+    group.add(&row("Reset Settings", "Puts everything back to how it was at first", &reset));
+
+    let filter = gtk::FileFilter::new();
+    filter.set_name(Some("Settings"));
+    filter.add_suffix("json");
+    let filters = gio::ListStore::from_iter([filter]);
+    let a = app.clone();
+    save.connect_clicked(move |_| {
+        let dialog = gtk::FileDialog::builder().title("Export Settings").initial_name("kinescope-settings.json").build();
+        let app = a.clone();
+        dialog.save(Some(&a.window), gio::Cancellable::NONE, move |to| {
+            // Closed without choosing one
+            let Some(path) = to.ok().and_then(|f| f.path()) else { return };
+            app.toast(&match std::fs::write(&path, app.settings().to_json()) {
+                Ok(()) => "The settings are exported".into(),
+                Err(e) => format!("The settings could not be exported: {e}"),
+            });
+        });
+    });
+    let a = app.clone();
+    load.connect_clicked(move |_| {
+        let dialog = gtk::FileDialog::builder().title("Import Settings").filters(&filters).build();
+        let app = a.clone();
+        dialog.open(Some(&a.window), gio::Cancellable::NONE, move |from| {
+            let Some(path) = from.ok().and_then(|f| f.path()) else { return };
+            let new = std::fs::read_to_string(&path).map_err(|e| format!("The file can’t be read: {e}")).and_then(|t| Settings::import(&t));
+            match new {
+                Ok((s, missing)) if missing.is_empty() => replace(&app, s, "The settings are imported"),
+                Ok((s, _)) => replace(&app, s, "Imported. Folders that are not on this computer were left out"),
+                Err(e) => app.toast(&e),
+            }
+        });
+    });
+    let a = app.clone();
+    reset.connect_clicked(move |_| replace(&a, Settings::default(), "The settings are reset"));
+    group
+}
+
+/// All settings at once, with a way back.
+fn replace(app: &App, new: Settings, text: &str) {
+    let old = app.settings();
+    app.change(|s| *s = new);
+    // Before others that may still be waiting
+    let toast = adw::Toast::builder().title(text).button_label("Undo").timeout(10).priority(adw::ToastPriority::High).build();
+    let a = app.clone();
+    toast.connect_button_clicked(move |_| a.change(|s| *s = old.clone()));
+    app.toasts.add_toast(toast);
 }

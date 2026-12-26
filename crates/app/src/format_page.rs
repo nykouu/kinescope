@@ -3,7 +3,7 @@ use crate::record_page;
 use crate::widgets::{group, page, row, switch, Choice};
 use adw::prelude::*;
 use kinescope_core::format::{Audio, Container, Preset, Video};
-use kinescope_core::settings::Quality;
+use kinescope_core::settings::{Quality, Source};
 
 pub fn build(app: &App) -> gtk::Widget {
     page(&[record_page::screen(app).upcast_ref(), presets(app).upcast_ref(), works_with(app).upcast_ref(), file(app).upcast_ref(), quality(app).upcast_ref()])
@@ -164,6 +164,20 @@ fn quality(app: &App) -> adw::PreferencesGroup {
     let t = ten.clone();
     app.watch(move |app| t.set_sensitive(app.settings().format.video.has_ten_bit()));
     group.add(&ten);
+    let hdr = switch(app, "HDR", "", |s| s.format.hdr, |s, on| s.format.hdr = on);
+    let h = hdr.clone();
+    app.watch(move |app| {
+        let s = app.settings();
+        // What the desktop passes on has none.
+        let (named, video) = (s.source != Source::Ask, s.format.video.has_ten_bit());
+        h.set_sensitive(named && video);
+        h.set_subtitle(match (named, video) {
+            (false, _) => "Choose a display by name or an area above to use it",
+            (_, false) => "Needs HEVC or AV1",
+            _ => "Bright highlights, for an HDR display",
+        });
+    });
+    group.add(&hdr);
     group.add(&switch(app, "Constant Frame Rate", "For editors that lose sync, costs more in heavy games", |s| s.constant_rate, |s, on| s.constant_rate = on));
     group.add(&switch(app, "Show the Pointer", "", |s| s.cursor, |s, on| s.cursor = on));
     group
