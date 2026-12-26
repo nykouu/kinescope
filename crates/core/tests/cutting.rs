@@ -31,8 +31,9 @@ fn sample(dir: &Path, name: &str, video: &str, audio: &str) -> Option<PathBuf> {
 }
 
 fn cut(from: &Path, info: &Info, cut: &Cut) -> (PathBuf, Info) {
-    let (to, hidden) = clips::cut_names(from, from.parent().unwrap());
-    let done = cut.ways(from, info, &hidden).iter().any(|args| {
+    let (to, hidden) = clips::cut_names(from, from.parent().unwrap(), cut.limit.is_some());
+    let ways = if cut.limit.is_some() { cut.small_ways(from, info, &hidden, &cut.fit(info, 1.0).unwrap()) } else { cut.ways(from, info, &hidden) };
+    let done = ways.iter().any(|args| {
         let out = Command::new("ffmpeg").args(args).output().unwrap();
         if !out.status.success() {
             eprintln!("{}", String::from_utf8_lossy(&out.stderr));
@@ -91,7 +92,7 @@ fn cuts() {
         let key = clips::key_frame(&from, &info, 5.0).unwrap();
         near(key, 4.0, 0.05);
         let tracks = vec![(2, "Voice: Zoë = 1".to_owned()), (0, "Game".to_owned())];
-        let (path, fast) = cut(&from, &info, &Cut { start: key, end: 8.0, exact: false, tracks: tracks.clone(), mix: false });
+        let (path, fast) = cut(&from, &info, &Cut { start: key, end: 8.0, exact: false, tracks: tracks.clone(), mix: false, limit: None });
         near(fast.seconds, 4.0, 0.2);
         assert_eq!(fast.video, info.video);
         assert_eq!(fast.audio.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["Voice: Zoë = 1", "Game"], "{name}");
@@ -99,17 +100,27 @@ fn cuts() {
         near(pitch(&path, 1), 300.0, 5.0);
         assert!(path.file_name().unwrap().to_str().unwrap().contains(" trimmed."));
 
-        let (_, exact) = cut(&from, &info, &Cut { start: 5.0, end: 8.0, exact: true, tracks: tracks.clone(), mix: false });
+        let (_, exact) = cut(&from, &info, &Cut { start: 5.0, end: 8.0, exact: true, tracks: tracks.clone(), mix: false, limit: None });
         near(exact.seconds, 3.0, 0.2);
         assert_eq!((exact.video.as_str(), exact.audio.len()), (info.video.as_str(), 2));
 
-        let (mixed_path, mixed) = cut(&from, &info, &Cut { start: key, end: 8.0, exact: false, tracks, mix: true });
+        let (mixed_path, mixed) = cut(&from, &info, &Cut { start: key, end: 8.0, exact: false, tracks, mix: true, limit: None });
         assert_eq!(mixed.audio.len(), 1);
         assert!(jumps(&mixed_path) < 0.05, "{name} is noise");
         assert_eq!((mixed.audio[0].codec.as_str(), mixed.audio[0].name.as_str()), (info.audio[0].codec.as_str(), "Voice: Zoë = 1 + Game"));
         near(mixed.seconds, 4.0, 0.2);
 
-        let (_, silent) = cut(&from, &info, &Cut { start: 0.0, end: 3.0, exact: false, tracks: vec![], mix: false });
+        let small = Cut { start: 5.0, end: 8.0, exact: false, tracks: vec![(0, "A".into()), (1, "B".into())], mix: false, limit: Some(250_000) };
+        let (path, small) = cut(&from, &info, &small);
+        let size = std::fs::metadata(&path).unwrap().len();
+        assert!(size < 260_000, "{name}: {size}");
+        assert_eq!(
+            (small.video.as_str(), small.audio.len(), small.audio[0].codec.as_str(), path.extension().unwrap().to_str()),
+            ("h264", 1, "aac", Some("mp4"))
+        );
+        near(small.seconds, 3.0, 0.2);
+
+        let (_, silent) = cut(&from, &info, &Cut { start: 0.0, end: 3.0, exact: false, tracks: vec![], mix: false, limit: None });
         assert!(silent.audio.is_empty());
     }
     std::fs::remove_dir_all(dir).unwrap();

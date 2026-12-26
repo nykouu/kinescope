@@ -51,6 +51,8 @@ struct State {
     end: Cell<f64>,
     exact: Cell<bool>,
     mix: Cell<bool>,
+    /// The most the file may have, in megabytes
+    limit: Cell<Option<u64>>,
     tracks: RefCell<Vec<Track>>,
     strip: gtk::DrawingArea,
     play: gtk::Button,
@@ -120,6 +122,7 @@ impl Editor {
             end: Cell::new(info.seconds),
             exact: Cell::default(),
             mix: Cell::default(),
+            limit: Cell::default(),
             strip: gtk::DrawingArea::builder().css_classes(["k-timeline"]).content_height(60).hexpand(true).build(),
             play: button("media-playback-start-symbolic", "Play (Space)"),
             time: gtk::Label::builder().css_classes(["numeric"]).build(),
@@ -343,6 +346,9 @@ impl Editor {
     fn set_end(&self, t: f64) {
         self.end.set(t.clamp((self.start.get() + SHORTEST).min(self.info.seconds), self.info.seconds));
         self.show_times();
+        if self.limit.get().is_some() {
+            self.explain();
+        }
     }
 
     fn show_times(&self) {
@@ -541,6 +547,17 @@ impl Editor {
         let column = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(6).build();
         column.append(&gtk::Label::builder().label("Cut").css_classes(["heading"]).xalign(0.0).build());
         column.append(&choice.widget);
+        const SIZES: [Option<u64>; 5] = [None, Some(10), Some(20), Some(50), Some(100)];
+        let size = gtk::DropDown::from_strings(&["Any Size", "At Most 10 MB", "At Most 20 MB", "At Most 50 MB", "At Most 100 MB"]);
+        size.set_tooltip_text(Some("For chats and sites that limit the size of files"));
+        let (me, w) = (self.clone(), choice.widget.clone());
+        size.connect_selected_notify(move |d| {
+            me.limit.set(SIZES.get(d.selected() as usize).copied().flatten());
+            // It is always exact, as the picture is encoded again anyway.
+            w.set_sensitive(me.limit.get().is_none());
+            me.explain();
+        });
+        column.append(&size);
         column.append(&self.note);
         column
     }
@@ -548,6 +565,17 @@ impl Editor {
     /// Says what the way of cutting means for this start.
     fn explain(&self) {
         self.turn.set(self.turn.get() + 1);
+        if let Some(mb) = self.limit.get() {
+            let cut =
+                Cut { start: self.start.get(), end: self.end.get(), exact: true, tracks: vec![(0, String::new())], mix: true, limit: Some(mb * 1_000_000) };
+            return self.note.set_label(&match cut.fit(&self.info, 1.0) {
+                Ok(f) => {
+                    let sound = if self.info.audio.len() > 1 { ", with the tracks mixed into one" } else { "" };
+                    format!("An MP4 with a height of {} pixels at {:.0} fps{sound}. A shorter part looks better.", f.height, f.fps)
+                }
+                Err(e) => format!("{e}."),
+            });
+        }
         if self.exact.get() {
             return self.note.set_label("Starts exactly there. Takes longer, because the picture is encoded again.");
         }
@@ -612,19 +640,32 @@ impl Editor {
             exact: self.exact.get(),
             tracks: self.tracks.borrow().iter().filter(|t| t.on).map(|t| (t.index, t.name.clone())).collect(),
             mix: self.mix.get(),
+            limit: self.limit.get().map(|mb| mb * 1_000_000),
         };
-        if !cut.exact {
+        if !cut.exact && cut.limit.is_none() {
             let (path, info, at) = (self.path.clone(), self.info.clone(), cut.start);
             cut.start = gio::spawn_blocking(move || clips::key_frame(&path, &info, at)).await.map_err(|_| "stopped")??;
         }
         std::fs::create_dir_all(&self.folder).map_err(|e| e.to_string())?;
-        let (to, hidden) = clips::cut_names(&self.path, &self.folder);
+        let (to, hidden) = clips::cut_names(&self.path, &self.folder, cut.limit.is_some());
         let mut result = Err(String::new());
-        for way in cut.ways(&self.path, &self.info, &hidden) {
-            result = self.ffmpeg(&way, cut.end - cut.start).await;
-            if result.is_ok() || self.cancelled.get() {
+        // The size of a small one only shows at the end. If it is too large, the next try aims lower.
+        for room in [1.0, 0.85, 0.7] {
+            let ways = match cut.limit {
+                None => cut.ways(&self.path, &self.info, &hidden),
+                Some(_) => cut.small_ways(&self.path, &self.info, &hidden, &cut.fit(&self.info, room)?),
+            };
+            for way in ways {
+                result = self.ffmpeg(&way, cut.end - cut.start).await;
+                if result.is_ok() || self.cancelled.get() {
+                    break;
+                }
+            }
+            let size = std::fs::metadata(&hidden).map_or(0, |m| m.len());
+            if result.is_err() || cut.limit.is_none_or(|l| size <= l) {
                 break;
             }
+            result = Err("It stayed larger than that. Choose a shorter part".into());
         }
         let result = result.and_then(|()| std::fs::rename(&hidden, &to).map_err(|e| e.to_string()));
         if result.is_err() {

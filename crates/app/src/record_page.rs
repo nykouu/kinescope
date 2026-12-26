@@ -2,7 +2,7 @@ use crate::app::App;
 use crate::client::Client;
 use crate::widgets::{group, page, row};
 use adw::prelude::*;
-use gtk::glib;
+use gtk::{gio, glib};
 use kinescope_core::engine;
 use kinescope_core::settings::Source;
 use std::cell::{Cell, RefCell};
@@ -226,12 +226,47 @@ pub fn length(seconds: u32) -> String {
     }
 }
 
+/// Lets somebody draw it on the screen. The overlay's program does that, as it can cover everything.
+fn select_area(app: &App) {
+    let program = kinescope_core::autostart::service().with_file_name("kinescope-overlay");
+    let app = app.clone();
+    app.window.minimize();
+    glib::spawn_future_local(async move {
+        let args = [program.as_os_str(), "--select-area".as_ref()];
+        let result = async {
+            let process = gio::Subprocess::newv(&args, gio::SubprocessFlags::STDOUT_PIPE)
+                .map_err(|e| format!("Could not start {}: {}", program.display(), e.message()))?;
+            let (out, _) = process.communicate_utf8_future(None).await.map_err(|e| e.message().to_owned())?;
+            // Nothing: somebody changed their mind.
+            Ok::<_, String>(out.and_then(|t| parse_area(&t)))
+        };
+        let result = result.await;
+        app.window.present();
+        match result {
+            Ok(Some(source)) => app.change(|s| s.source = source),
+            // Shows the old choice again.
+            Ok(None) => app.refresh(),
+            Err(e) => {
+                app.refresh();
+                app.toast(&e);
+            }
+        }
+    });
+}
+
+fn parse_area(text: &str) -> Option<Source> {
+    let mut n = text.trim().split(',').map(str::parse::<i32>);
+    let mut next = || n.next()?.ok();
+    let (x, y, width, height) = (next()?, next()?, next()?, next()?);
+    Some(Source::Area { x, y, width: width.try_into().ok()?, height: height.try_into().ok()? })
+}
+
 /// Which screen to record. For the settings.
 pub fn screen(app: &App) -> adw::PreferencesGroup {
     let group = group("");
 
     // The displays come from the engine, which takes a moment.
-    let names = gtk::StringList::new(&["Ask the Desktop Once"]);
+    let names = gtk::StringList::new(&["Ask the Desktop Once", "An Area…"]);
     let screen = adw::ComboRow::builder().title("Screen").model(&names).build();
     let again = gtk::Button::builder().icon_name("view-refresh-symbolic").css_classes(["flat"]).valign(gtk::Align::Center).tooltip_text("Choose Again").build();
     screen.add_suffix(&again);
@@ -243,10 +278,16 @@ pub fn screen(app: &App) -> adw::PreferencesGroup {
         }
         let i = row.selected();
         let Some(name) = n.string(i) else { return };
+        if i == 1 {
+            return select_area(&a);
+        }
         a.change(|s| s.source = if i == 0 { Source::Ask } else { Source::Display { name: name.split(',').next().unwrap_or_default().into() } });
     });
     let a = app.clone();
     again.connect_clicked(move |_| {
+        if matches!(a.settings().source, Source::Area { .. }) {
+            return select_area(&a);
+        }
         a.run(|c| async move { c.choose_screen().await });
         a.toast("The desktop asks again with the next recording");
     });
@@ -254,21 +295,21 @@ pub fn screen(app: &App) -> adw::PreferencesGroup {
         let (screen, names, again, ready) = (screen.clone(), names.clone(), again.clone(), ready.clone());
         move |app: &App| {
             let source = app.settings().source;
-            again.set_visible(source == Source::Ask);
-            screen.set_subtitle(match &source {
-                Source::Ask => "The choice is remembered",
-                Source::Display { .. } => "Recorded without asking",
-                Source::Area { .. } => "An area from the settings file",
+            again.set_visible(!matches!(source, Source::Display { .. }));
+            screen.set_subtitle(&match &source {
+                Source::Ask => "The choice is remembered".to_owned(),
+                Source::Display { .. } => "Recorded without asking".into(),
+                Source::Area { x, y, width, height } => format!("{width} × {height} pixels, at {x}, {y}"),
             });
             if !ready.get() {
                 return;
             }
             let wanted = match &source {
-                Source::Display { name } => (1..names.n_items())
+                Source::Display { name } => (2..names.n_items())
                     .find(|i| names.string(*i).is_some_and(|t| t.split(',').next() == Some(name.as_str())))
                     .unwrap_or(gtk::INVALID_LIST_POSITION),
                 Source::Ask => 0,
-                Source::Area { .. } => gtk::INVALID_LIST_POSITION,
+                Source::Area { .. } => 1,
             };
             screen.set_selected(wanted);
         }

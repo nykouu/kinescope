@@ -33,9 +33,10 @@ it ask again. For shortcuts, bind these commands in the desktop's settings.
 
 Settings are in `~/.config/kinescope/settings.json`.
 
-### Recording a display by name
+### Recording a display by name, or an area
 
-`kinescope-cli source DP-1` records a display without asking the desktop. The
+`kinescope-cli source DP-1` records a display without asking the desktop, and
+so does an area drawn under Video in the settings. The
 engine's helper has to be allowed to read displays, or it asks for the password
 every time:
 
@@ -68,6 +69,8 @@ Everything is saved to `Videos/Kinescope` and `Pictures/Kinescope`, unless other
 are chosen under Folders in the settings. Clips from versions that used other folders can
 be moved with one click in the gallery.
 
+Files can have other names, made of `{kind}`, `{game}`, `{date}` and `{time}`.
+
 New clips go into a folder for the game that was running, inside those folders.
 Kinescope knows games started by Steam, Lutris and Heroic. For others, choose the game
 in the clip's menu, or move the file to a folder with the game's name: the folders are
@@ -76,7 +79,8 @@ all there is, without a database. It can be switched off under Folders.
 The trim editor saves the chosen part as a new clip and never changes the original.
 *Fast* copies the picture as it is, so it can only start at a key frame, usually up to two
 seconds earlier. *Exact* encodes it again, on an NVIDIA card if there is one. Audio tracks
-can be left out, put in another order, renamed, or mixed into one.
+can be left out, put in another order, renamed, or mixed into one. For chats and sites
+with a limit, a clip can also be made to stay below 10, 20, 50 or 100 MB.
 
 ## Streaming
 

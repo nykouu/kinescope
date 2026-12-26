@@ -112,7 +112,7 @@ while not stop:
     if name == "save-replay" and replay:
         n += 1
         reply["data"] = f"{args['-o']}/Replay {os.getpid()} {n} {(data or {}).get('seconds', 'all')}.{args['-c']}"
-        open(reply["data"], "w").write("clip")
+        open(reply["data"], "w").write(str((data or {}).get("seconds", "all")))
     elif name == "set-volumes" and not os.path.exists(f"{here}/old"):
         open(f"{here}/volumes", "a").write(f"{data}\n")
     elif name == "set-paused" and not replay:

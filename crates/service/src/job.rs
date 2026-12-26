@@ -140,6 +140,7 @@ impl Job {
 
 struct Running {
     child: Child,
+    begun: chrono::DateTime<chrono::Local>,
     socket: PathBuf,
     /// The file for a recording, the folder for replays.
     output: PathBuf,
@@ -405,8 +406,9 @@ impl Worker {
         if self.role != Role::Stream {
             std::fs::create_dir_all(&folder).map_err(|e| format!("Could not create {}: {e}", folder.display()))?;
         }
+        let now = chrono::Local::now();
         let output = match self.role {
-            Role::Recording => names::recording(&folder, chrono::Local::now(), settings.format.container.id()),
+            Role::Recording => names::recording(&folder, now, settings.format.container.id()),
             Role::Stream => settings.stream.site.label().into(),
             _ => folder,
         };
@@ -441,7 +443,7 @@ impl Worker {
                 }
             }
         });
-        Ok(Running { child, socket, output, since: None, errors })
+        Ok(Running { child, begun: now, socket, output, since: None, errors })
     }
 
     async fn has_started(&mut self) {
@@ -478,7 +480,7 @@ impl Worker {
         }
         // What was recorded so far may well be playable, so it isn't thrown away.
         if ran.is_some() && self.role == Role::Recording && has_content(&r.output) {
-            let path = self.file_away(r.output);
+            let path = self.file_away(r.output, r.begun);
             let _ = self.events.send(Event::Saved(self.role, path));
         }
         if code == Some(engine::CANCELLED) {
@@ -575,7 +577,7 @@ impl Worker {
         if !has_content(&r.output) {
             return Err(format!("{path} was not saved{}", r.errors.lock().unwrap().last().map(|e| format!(": {e}")).unwrap_or_default()));
         }
-        let output = self.file_away(r.output);
+        let output = self.file_away(r.output, r.begun);
         let path = output.display().to_string();
         let _ = self.events.send(Event::Saved(self.role, output));
         if ended.is_err() {
@@ -608,28 +610,29 @@ impl Worker {
         }
         let data = if seconds == 0 { Value::Null } else { json!({ "seconds": seconds }) };
         let path = self.call("save-replay", data, STOP_PATIENCE).await?.ok_or("The engine did not say where the replay is")?;
-        let output = self.file_away(path.into());
+        let output = self.file_away(path.into(), chrono::Local::now());
         let path = output.display().to_string();
         let _ = self.events.send(Event::Saved(self.role, output));
         Ok(path)
     }
 
     fn look_for_games(&mut self) {
-        if self.settings.lock().unwrap().game_folders {
+        if self.settings.lock().unwrap().files_by_game() {
             if let Some(game) = games::running() {
                 *self.games.entry(game).or_default() += 1;
             }
         }
     }
 
-    /// Moves a finished clip to the folder of its game: the one that was there most of the time.
-    fn file_away(&mut self, file: PathBuf) -> PathBuf {
+    /// Gives a finished clip its name, and puts it into the folder of its game: the one that was there most of the time.
+    fn file_away(&mut self, file: PathBuf, begun: chrono::DateTime<chrono::Local>) -> PathBuf {
         if self.games.is_empty() {
             self.look_for_games();
         }
-        let Some((game, _)) = std::mem::take(&mut self.games).into_iter().max_by_key(|(_, n)| *n) else { return file };
-        let Some(root) = file.parent() else { return file };
-        clips::into_folder(&file, root, &game).unwrap_or_else(|e| {
+        let game = std::mem::take(&mut self.games).into_iter().max_by_key(|(_, n)| *n).map(|(g, _)| g);
+        let settings = self.settings.lock().unwrap().clone();
+        let kind = if self.role == Role::Replay { "Replay" } else { "Recording" };
+        clips::file_away(&settings, &file, kind, game.as_deref(), begun).unwrap_or_else(|e| {
             eprintln!("{} stays where it is: {e}", file.display());
             file.clone()
         })

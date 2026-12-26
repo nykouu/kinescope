@@ -12,6 +12,22 @@ pub fn screenshot(dir: &Path, now: DateTime<Local>, extension: &str) -> PathBuf 
     free(&dir.join(format!("Screenshot {}.{extension}", now.format("%Y-%m-%d %H-%M-%S"))))
 }
 
+/// What names look like, unless somebody chose something else
+pub const PATTERN: &str = "{kind} {date} {time}";
+
+/// A name without extension. Empty parts, such as the game when there is none, leave no gaps.
+pub fn fill(pattern: &str, kind: &str, game: &str, time: DateTime<Local>) -> Option<String> {
+    let parts = [
+        ("{kind}", kind.to_owned()),
+        ("{game}", game.into()),
+        ("{date}", time.format("%Y-%m-%d").to_string()),
+        ("{time}", time.format("%H-%M-%S").to_string()),
+    ];
+    let text = parts.iter().fold(pattern.to_owned(), |text, (token, value)| text.replace(token, value));
+    // The same rules as for folders
+    crate::games::folder(text.trim_matches([' ', '-', '_', ',']))
+}
+
 /// This path, or one with a number if something is there already.
 pub fn free(path: &Path) -> PathBuf {
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
@@ -37,6 +53,16 @@ mod tests {
     }
 
     use chrono::TimeZone;
+
+    #[test]
+    fn patterns() {
+        let now = Local.with_ymd_and_hms(2026, 12, 26, 11, 20, 5).unwrap();
+        assert_eq!(fill(PATTERN, "Replay", "", now).unwrap(), "Replay 2026-12-26 11-20-05");
+        assert_eq!(fill("{game} - {date}", "Replay", "Half-Life: 2", now).unwrap(), "Half-Life 2 - 2026-12-26");
+        assert_eq!(fill("{game} - {date}", "Replay", "", now).unwrap(), "2026-12-26");
+        assert_eq!(fill("../{kind}", "Replay", "", now).unwrap(), "Replay");
+        assert_eq!(fill("{game}", "Replay", "", now), None);
+    }
 
     #[test]
     fn never_overwrites() {

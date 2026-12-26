@@ -143,7 +143,8 @@ def replays():
     assert "not running" in cli("save", ok=False)
     cli("replay", "on")
     cli("save"), cli("save", "30")
-    assert [f.stem.split()[-1] for f in files("Replays")] == ["all", "30"]
+    assert sorted(f.read_text() for f in files("Replays")) == ["30", "all"]
+    assert all(re.match(r"Replay \d{4}-\d\d-\d\d \d\d-\d\d-\d\d( \(2\))?$", f.stem) for f in files("Replays"))
     cli("record", "start")
     assert state("Instant Replay") == state("Recording") == "on", "both at once"
     cli("record", "stop"), cli("replay", "off")
@@ -567,6 +568,21 @@ def a_tray_that_comes_later_or_never():
     (fake / "desktop").unlink()
     desktop()
     wait(lambda: "tray " in happened(), "it appears")
+
+
+@test
+def names_of_ones_own():
+    change(names="{game} - {kind} {date}")
+    g = game(LUTRIS_GAME_UUID="1", GAME_NAME="osu!")
+    day = time.strftime("%Y-%m-%d")
+    cli("replay", "on")
+    assert pathlib.Path(cli("save").removeprefix("Saved ")).relative_to(videos) == pathlib.Path(f"Replays/osu!/osu! - Replay {day}.mp4")
+    assert pathlib.Path(cli("save").removeprefix("Saved ")).name == f"osu! - Replay {day} (2).mp4", "nothing is overwritten"
+    cli("record", "start")
+    assert pathlib.Path(cli("record", "stop").removeprefix("Saved ")).name == f"osu! - Recording {day}.mp4"
+    g.kill(), g.wait()
+    assert pathlib.Path(cli("screenshot").removeprefix("Saved ")).name == f"Screenshot {day}.png", "no gap without a game"
+    cli("replay", "off")
 
 
 def clean():

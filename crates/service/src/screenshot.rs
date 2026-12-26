@@ -36,9 +36,6 @@ pub async fn take(settings: Settings) -> Result<PathBuf, String> {
         let why = text.lines().rev().find_map(|l| l.strip_prefix("gsr error: ")).unwrap_or("the engine failed");
         return Err(format!("The screenshot could not be taken: {why}"));
     }
-    let game = if settings.game_folders { tokio::task::spawn_blocking(games::running).await.ok().flatten() } else { None };
-    Ok(match game {
-        Some(game) => clips::into_folder(&file, &folder, &game).unwrap_or(file),
-        None => file,
-    })
+    let game = if settings.files_by_game() { tokio::task::spawn_blocking(games::running).await.ok().flatten() } else { None };
+    Ok(clips::file_away(&settings, &file, "Screenshot", game.as_deref(), chrono::Local::now()).unwrap_or(file))
 }

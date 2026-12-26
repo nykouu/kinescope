@@ -44,6 +44,10 @@ struct State {
     games: gtk::DropDown,
     filling: Cell<bool>,
     summary: gtk::Label,
+    /// The clips that are picked, while somebody picks
+    picked: RefCell<Option<Vec<Clip>>>,
+    bar: gtk::ActionBar,
+    count: gtk::Label,
 }
 
 #[derive(Clone)]
@@ -83,6 +87,9 @@ pub fn build(app: &App) -> gtk::Widget {
         games: gtk::DropDown::from_strings(&["All Games"]),
         filling: Cell::default(),
         summary: gtk::Label::builder().css_classes(["caption", "dim-label"]).build(),
+        picked: RefCell::default(),
+        bar: gtk::ActionBar::builder().revealed(false).build(),
+        count: gtk::Label::builder().css_classes(["heading"]).build(),
     }));
 
     let search = gtk::SearchEntry::builder().placeholder_text("Search Clips").hexpand(true).build();
@@ -149,6 +156,8 @@ pub fn build(app: &App) -> gtk::Widget {
     page.append(&second);
     page.append(&stack);
     page.append(&g.summary);
+    g.fill_bar();
+    page.append(&g.bar);
 
     let me = g.clone();
     page.connect_map(move |_| me.look());
@@ -198,7 +207,11 @@ impl Gallery {
             let clips = clips.await.unwrap_or_default();
             let first = me.stack.visible_child_name().as_deref() == Some("wait");
             if first || *me.clips.borrow() != clips {
+                if let Some(p) = me.picked.borrow_mut().as_mut() {
+                    p.retain(|c| clips.contains(c));
+                }
                 *me.clips.borrow_mut() = clips;
+                me.show_count();
                 me.fill_games();
                 me.fill();
             }
@@ -341,6 +354,17 @@ impl Gallery {
         let over = gtk::Overlay::builder().child(&adw::Bin::builder().height_request(118).build()).build();
         over.add_overlay(&picture);
         over.add_overlay(&length);
+        let is_picked = self.picked.borrow().as_ref().map(|p| p.contains(&clip));
+        let check = gtk::CheckButton::builder()
+            .css_classes(["selection-mode", "k-check"])
+            .halign(gtk::Align::Start)
+            .valign(gtk::Align::Start)
+            .can_target(false)
+            .focusable(false)
+            .active(is_picked == Some(true))
+            .visible(is_picked.is_some())
+            .build();
+        over.add_overlay(&check);
         let open = gtk::Button::builder()
             .child(&over)
             .css_classes(["flat", "k-clip"])
@@ -348,7 +372,20 @@ impl Gallery {
             .build();
         open.update_property(&[gtk::accessible::Property::Label(&clip.title())]);
         let (me, c) = (self.clone(), clip.clone());
-        open.connect_clicked(move |_| me.open(&c));
+        open.connect_clicked(move |_| {
+            let picking = me.picked.borrow().is_some();
+            if !picking {
+                return me.open(&c);
+            }
+            if let Some(p) = me.picked.borrow_mut().as_mut() {
+                match p.iter().position(|x| *x == c) {
+                    Some(i) => drop(p.remove(i)),
+                    None => p.push(c.clone()),
+                }
+                check.set_active(p.contains(&c));
+            }
+            me.show_count();
+        });
         card.append(&open);
 
         let line = gtk::Box::builder().spacing(3).build();
@@ -519,6 +556,97 @@ impl Gallery {
         bin
     }
 
+    /// What can be done with several clips.
+    fn fill_bar(&self) {
+        let button = |label: &str, class: &str, f: Rc<dyn Fn(&Gallery)>| {
+            let b = gtk::Button::builder().label(label).build();
+            if !class.is_empty() {
+                b.add_css_class(class);
+            }
+            let me = self.clone();
+            b.connect_clicked(move |_| f(&me));
+            b
+        };
+        self.bar.pack_start(&button("Cancel", "", Rc::new(|me| me.pick(false))));
+        self.bar.pack_start(&button(
+            "Select All",
+            "",
+            Rc::new(|me| {
+                let all = me.shown();
+                *me.picked.borrow_mut() = Some(all);
+                me.fill();
+                me.show_count();
+            }),
+        ));
+        self.bar.set_center_widget(Some(&self.count));
+        self.bar.pack_end(&button(
+            "Trash",
+            "destructive-action",
+            Rc::new(|me| {
+                let clips = me.picked.take().unwrap_or_default();
+                me.pick(false);
+                let me = me.clone();
+                glib::spawn_future_local(async move {
+                    let (all, mut done) = (clips.len(), 0);
+                    for c in clips {
+                        done += usize::from(gio::File::for_path(&c.path).trash_future(glib::Priority::DEFAULT).await.is_ok());
+                    }
+                    me.app.toast(&if done == all {
+                        format!("{} in the trash", many(done))
+                    } else {
+                        format!("Only {done} of {all} clips could be moved to the trash")
+                    });
+                    me.look();
+                });
+            }),
+        ));
+        self.bar.pack_end(&button(
+            "Set Game…",
+            "",
+            Rc::new(|me| {
+                let me2 = me.clone();
+                ask_name(&me.app.window, "Which Game Are These?", "Move", "", move |name| {
+                    let clips = me2.picked.take().unwrap_or_default();
+                    me2.pick(false);
+                    let settings = me2.app.settings();
+                    // All of them get their turn, whatever happens to one.
+                    let mut failed = None;
+                    for c in &clips {
+                        failed = clips::move_to_game(&settings, c, &name).err().or(failed);
+                    }
+                    me2.app.toast(&match failed {
+                        None => format!("{} moved to {name}", many(clips.len())),
+                        Some(e) => format!("Not all of them could be moved: {e}"),
+                    });
+                    me2.look();
+                });
+            }),
+        ));
+        self.show_count();
+    }
+
+    /// Starts or ends picking.
+    fn pick(&self, on: bool) {
+        *self.picked.borrow_mut() = on.then(Vec::new);
+        self.bar.set_revealed(on);
+        self.show_count();
+        self.fill();
+    }
+
+    fn show_count(&self) {
+        let n = self.picked.borrow().as_ref().map_or(0, Vec::len);
+        self.count.set_label(&if n == 0 { "Select Clips".into() } else { many(n) });
+        // Everything but cancelling and selecting all needs a clip.
+        let mut child = self.bar.first_child();
+        while let Some(c) = child {
+            for_buttons(&c, &|b| {
+                let label = b.label().unwrap_or_default();
+                b.set_sensitive(n > 0 || label == "Cancel" || label == "Select All");
+            });
+            child = c.next_sibling();
+        }
+    }
+
     fn launch(&self, clip: &Clip) {
         gtk::FileLauncher::new(Some(&gio::File::for_path(&clip.path))).launch(Some(&self.app.window), gio::Cancellable::NONE, |_| {});
     }
@@ -565,6 +693,10 @@ impl Gallery {
         };
         choice("group", "game", Rc::new(|me, v| me.by_date.set(v == "date")));
         choice("order", "newest", Rc::new(|me, v| *me.order.borrow_mut() = v.into()));
+        let pick = gio::SimpleAction::new("pick", None);
+        let me = self.clone();
+        pick.connect_activate(move |_, _| me.pick(true));
+        actions.add_action(&pick);
         let folders = gio::SimpleAction::new("folders", None);
         let app = self.app.clone();
         folders.connect_activate(move |_, _| app.go("settings", "Folders"));
@@ -584,7 +716,7 @@ impl Gallery {
             ("Largest First", "gallery.order::largest"),
         ];
         section(Some("Order"), &order);
-        section(None, &[("Folders…", "gallery.folders")]);
+        section(None, &[("Select Clips…", "gallery.pick"), ("Folders…", "gallery.folders")]);
         let button = gtk::MenuButton::builder().icon_name("view-sort-descending-symbolic").tooltip_text("View Options").menu_model(&menu).build();
         button.insert_action_group("gallery", Some(&actions));
         button
@@ -615,6 +747,17 @@ impl Gallery {
             }
             me.working.set(false);
         });
+    }
+}
+
+fn for_buttons(widget: &gtk::Widget, f: &dyn Fn(&gtk::Button)) {
+    if let Some(b) = widget.downcast_ref::<gtk::Button>() {
+        return f(b);
+    }
+    let mut child = widget.first_child();
+    while let Some(c) = child {
+        for_buttons(&c, f);
+        child = c.next_sibling();
     }
 }
 

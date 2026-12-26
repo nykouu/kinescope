@@ -4,6 +4,7 @@ use crate::app::App;
 use crate::widgets::{group, page, row, switch, Choice};
 use adw::prelude::*;
 use gtk::{gio, glib};
+use kinescope_core::names;
 use kinescope_core::settings::{Picture, Settings};
 use std::path::PathBuf;
 
@@ -31,7 +32,36 @@ pub fn build(app: &App) -> gtk::Widget {
     let picture = Choice::new(&[(Picture::Png, "PNG"), (Picture::Jpg, "JPEG")], move |v| a.change(|s| s.picture = v));
     more.add(&row("Screenshot Format", "", &picture.widget));
     app.watch(move |app| picture.set(app.settings().picture));
-    page(&[folders.upcast_ref(), more.upcast_ref()]).upcast()
+    page(&[folders.upcast_ref(), file_names(app).upcast_ref(), more.upcast_ref()]).upcast()
+}
+
+fn file_names(app: &App) -> adw::PreferencesGroup {
+    let group = group("File Names");
+    group.set_description(Some("With {kind}, {game}, {date} and {time}"));
+    let entry = adw::EntryRow::builder().title("Name").show_apply_button(true).build();
+    let example = adw::ActionRow::builder().title("Example").css_classes(["property"]).build();
+    group.add(&entry);
+    group.add(&example);
+    let e2 = example.clone();
+    let show = move |pattern: &str| {
+        let name = names::fill(pattern, "Replay", "Hades II", chrono::Local::now());
+        e2.set_subtitle(&glib::markup_escape_text(&name.map_or("Something has to be left for the name".into(), |n| n + ".mp4")));
+    };
+    let s = show.clone();
+    entry.connect_changed(move |e| s(&e.text()));
+    let a = app.clone();
+    entry.connect_apply(move |e| {
+        let text = e.text().trim().to_owned();
+        a.change(|s| s.names = Some(text));
+        // Empty means: as usual
+        e.set_text(&a.settings().names.unwrap_or_else(|| names::PATTERN.into()));
+    });
+    app.watch(move |app| {
+        if !entry.has_focus() && entry.focus_child().is_none() {
+            entry.set_text(&app.settings().names.unwrap_or_else(|| names::PATTERN.into()));
+        }
+    });
+    group
 }
 
 fn folder(app: &App, title: &str, get: Get, set: Set) -> adw::ActionRow {

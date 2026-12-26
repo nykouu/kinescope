@@ -184,6 +184,8 @@ pub struct Settings {
     pub tray: bool,
     /// Puts clips in a folder for the game that was running.
     pub game_folders: bool,
+    /// How files are named, with {kind}, {game}, {date} and {time}. Unset: as usual
+    pub names: Option<String>,
     /// Unset: in a folder named Kinescope inside Videos, and inside Pictures for screenshots
     pub recordings_folder: Option<PathBuf>,
     pub replays_folder: Option<PathBuf>,
@@ -214,6 +216,7 @@ impl Default for Settings {
             notifications: true,
             tray: false,
             game_folders: true,
+            names: None,
             recordings_folder: None,
             replays_folder: None,
             screenshots_folder: None,
@@ -253,6 +256,7 @@ impl Settings {
         self.format = self.format.fitted();
         self.fps = self.fps.clamp(1, 500);
         self.replay.seconds = self.replay.seconds.clamp(2, 86400);
+        self.names = self.names.filter(|n| !n.trim().is_empty() && n.trim() != crate::names::PATTERN);
         self.stream.fps = self.stream.fps.clamp(1, 120);
         self.stream.bitrate = self.stream.bitrate.clamp(500, 60000);
         self.tracks.iter_mut().for_each(|t| t.volume = t.volume.min(200));
@@ -317,6 +321,11 @@ impl Settings {
             (_, None) if self.replay.only_in_games => Some("Starts with the next game".into()),
             _ => None,
         }
+    }
+
+    /// Whether a clip's place or name depends on its game.
+    pub fn files_by_game(&self) -> bool {
+        self.game_folders || self.names.as_ref().is_some_and(|n| n.contains("{game}"))
     }
 
     /// Whether anything depends on which game is running.

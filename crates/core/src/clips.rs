@@ -171,6 +171,24 @@ pub fn move_to_game(s: &Settings, clip: &Clip, game: &str) -> io::Result<PathBuf
     into_folder(&clip.path, &root, game)
 }
 
+/// Gives a new file its name and folder, as the settings say. `kind` is a word for people.
+pub fn file_away(s: &Settings, file: &Path, kind: &str, game: Option<&str>, time: chrono::DateTime<chrono::Local>) -> io::Result<PathBuf> {
+    let mut file = file.to_owned();
+    let root = file.parent().unwrap_or(Path::new("")).to_owned();
+    // The engine has a name of its own for replays, which looks different from the others.
+    let usual = (kind == "Replay").then_some(names::PATTERN);
+    if let Some(stem) = s.names.as_deref().or(usual).and_then(|p| names::fill(p, kind, game.unwrap_or_default(), time)) {
+        let extension = file.extension().unwrap_or_default().to_string_lossy().into_owned();
+        let to = names::free(&root.join(format!("{stem}.{extension}")));
+        fs::rename(&file, &to)?;
+        file = to;
+    }
+    match game.filter(|_| s.game_folders) {
+        Some(game) => into_folder(&file, &root, game),
+        None => Ok(file),
+    }
+}
+
 /// Moves a file to the game's folder inside `root`.
 pub fn into_folder(file: &Path, root: &Path, game: &str) -> io::Result<PathBuf> {
     let dir = crate::games::folder(game).map_or(root.to_owned(), |f| root.join(f));
@@ -345,6 +363,8 @@ pub struct Cut {
     pub tracks: Vec<(usize, String)>,
     /// All of them in one
     pub mix: bool,
+    /// The most bytes the file may have. The picture gets as good as that allows, and the audio becomes one track.
+    pub limit: Option<u64>,
 }
 
 /// The last moment before `at` where a cut without encoding can start. Usually up to two seconds earlier.
@@ -384,13 +404,55 @@ fn encoders(video: &str) -> &'static [&'static [&'static str]] {
     }
 }
 
+/// What fits into a file of limited size
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fit {
+    pub height: u32,
+    pub fps: f64,
+    /// For the picture, per second
+    pub kbit: u32,
+}
+
 impl Cut {
     /// The ways to do it, as FFmpeg's arguments. If one fails, the next may work.
     pub fn ways(&self, from: &Path, info: &Info, to: &Path) -> Vec<Vec<OsString>> {
-        if !self.exact {
+        if !self.exact && self.limit.is_none() {
             return vec![self.arguments(from, info, to, &["copy"])];
         }
         encoders(&info.video).iter().map(|e| self.arguments(from, info, to, e)).collect()
+    }
+
+    /// How good the picture can be within the limit. `room`: a little less than 1 when the last try came out too large.
+    pub fn fit(&self, info: &Info, room: f64) -> Result<Fit, String> {
+        let limit = self.limit.ok_or("no limit")? as f64;
+        let audio = if self.tracks.is_empty() { 0.0 } else { 128.0 };
+        // The container itself needs some space too.
+        let video = limit * 8.0 / 1000.0 * 0.96 * room / (self.end - self.start) - audio;
+        if video < 200.0 {
+            return Err("This part is too long for that size. Choose a shorter part or a larger size".into());
+        }
+        let ratio = f64::from(info.width) / f64::from(info.height);
+        // Enough bits for each pixel, or a smaller picture looks better.
+        let suits = |h: f64, fps: f64| video * 1000.0 / (h * h * ratio * fps) >= 0.04;
+        let heights = [info.height, 1440, 1080, 900, 720, 540, 480, 360].into_iter().filter(|h| *h <= info.height);
+        let fps = info.fps.min(60.0);
+        let found = heights.clone().find(|h| *h >= 720.min(info.height) && suits((*h).into(), fps)).map(|h| (h, fps));
+        let found = found.or_else(|| heights.clone().find(|h| suits((*h).into(), fps.min(30.0))).map(|h| (h, fps.min(30.0))));
+        let (height, fps) = found.unwrap_or((360.min(info.height), fps.min(30.0)));
+        Ok(Fit { height, fps, kbit: video as u32 })
+    }
+
+    /// The ways to stay within the limit.
+    pub fn small_ways(&self, from: &Path, info: &Info, to: &Path, fit: &Fit) -> Vec<Vec<OsString>> {
+        let rate = |f: f64| format!("{}k", (f64::from(fit.kbit) * f) as u32);
+        let (rate, most, buffer) = (rate(1.0), rate(1.4), rate(2.0));
+        let filter = format!("scale=-2:{},fps={}", fit.height, fit.fps);
+        let encoders: [&[&str]; 2] = [&["h264_nvenc", "-preset", "p6", "-rc", "vbr"], &["libx264", "-preset", "medium"]];
+        let one = |e: &&[&str]| {
+            let all = [*e, &["-b:v", &rate, "-maxrate", &most, "-bufsize", &buffer, "-vf", &filter, "-pix_fmt", "yuv420p"]].concat();
+            self.arguments(from, info, to, &all)
+        };
+        encoders.iter().map(one).collect()
     }
 
     fn arguments(&self, from: &Path, info: &Info, to: &Path, video: &[&str]) -> Vec<OsString> {
@@ -398,7 +460,8 @@ impl Cut {
         a.push(file(from));
         let mut add = |args: &[&str]| a.extend(strings(args));
         add(&["-t", &format!("{:.6}", self.end - self.start), "-map", "0:v:0"]);
-        let mixed = self.mix && self.tracks.len() > 1;
+        let small = self.limit.is_some();
+        let mixed = (self.mix || small) && self.tracks.len() > 1;
         if mixed {
             let all: String = self.tracks.iter().map(|(i, _)| format!("[0:a:{i}]")).collect();
             add(&[
@@ -408,7 +471,7 @@ impl Cut {
                 "[mix]",
             ]);
             let sound = self.tracks.first().and_then(|(i, _)| info.audio.get(*i));
-            add(&sound.map_or(vec!["-c:a", "aac"], |s| match (s.codec.as_str(), s.bits) {
+            add(&sound.filter(|_| !small).map_or(vec!["-c:a", "aac", "-b:a", "128k"], |s| match (s.codec.as_str(), s.bits) {
                 ("opus", _) => vec!["-c:a", "libopus", "-b:a", "192k"],
                 ("mp3", _) => vec!["-c:a", "libmp3lame", "-b:a", "256k"],
                 ("ac3", _) => vec!["-c:a", "ac3", "-b:a", "384k"],
@@ -420,16 +483,20 @@ impl Cut {
             }));
         } else {
             self.tracks.iter().for_each(|(i, _)| add(&["-map", &format!("0:a:{i}")]));
-            // Without the second one, the sound would start at the key frame before, even when the picture doesn't.
-            add(&["-c:a", "copy", "-copypriorss:a", "0"]);
+            if small {
+                add(&["-c:a", "aac", "-b:a", "128k"]);
+            } else {
+                // Without the second one, the sound would start at the key frame before, even when the picture doesn't.
+                add(&["-c:a", "copy", "-copypriorss:a", "0"]);
+            }
         }
         add(&["-c:v"]);
         add(video);
-        if video != ["copy"] && info.ten_bit {
+        if video != ["copy"] && info.ten_bit && !small {
             add(&["-pix_fmt", if video[0].ends_with("nvenc") { "p010le" } else { "yuv420p10le" }]);
         }
         // Otherwise some players don't take the file.
-        if info.video == "hevc" && !to.extension().is_some_and(|e| e == "mkv" || e == "ts") {
+        if info.video == "hevc" && !small && !to.extension().is_some_and(|e| e == "mkv" || e == "ts") {
             add(&["-tag:v", "hvc1"]);
         }
         let mix = self.tracks.iter().map(|(_, n)| n.as_str()).filter(|n| !n.is_empty()).collect::<Vec<_>>().join(" + ");
@@ -461,10 +528,11 @@ pub fn cut_folder(s: &Settings, from: &Path) -> PathBuf {
 }
 
 /// Where a cut goes, and the hidden name it has until it is complete.
-pub fn cut_names(from: &Path, folder: &Path) -> (PathBuf, PathBuf) {
+pub fn cut_names(from: &Path, folder: &Path, small: bool) -> (PathBuf, PathBuf) {
     let stem = from.file_stem().unwrap_or_default().to_string_lossy();
     let stem = stem.strip_suffix(" trimmed").unwrap_or(&stem);
-    let extension = from.extension().unwrap_or_default().to_string_lossy();
+    // The small ones are for sharing, and that works everywhere.
+    let extension = if small { "mp4".into() } else { from.extension().unwrap_or_default().to_string_lossy() };
     let to = names::free(&folder.join(format!("{stem} trimmed.{extension}")));
     let hidden = folder.join(format!("{UNFINISHED}{}.{extension}", std::process::id()));
     (to, names::free(&hidden))
@@ -518,7 +586,7 @@ mod tests {
         assert_eq!(rename(&boss, "Other").unwrap(), root.join("Replays/Other (2).mp4"), "nothing is overwritten");
         assert_eq!(cut_folder(&s, &root.join("Replays/Hades II/Boss.mp4")), s.trimmed().join("Hades II"));
         assert_eq!(cut_folder(&s, &root.join("Recording 1.mp4")), s.trimmed());
-        assert_eq!(cut_names(Path::new("/a/B trimmed.mp4"), Path::new("/t")).0, Path::new("/t/B trimmed.mp4"));
+        assert_eq!(cut_names(Path::new("/a/B trimmed.mp4"), Path::new("/t"), false).0, Path::new("/t/B trimmed.mp4"));
         // All in one folder: the names say what is what.
         let one = Settings { replays_folder: Some(root.clone()), trimmed_folder: Some(root.clone()), ..s.clone() };
         fs::write(root.join("Replay_9 trimmed.mp4"), "x").unwrap();
@@ -533,6 +601,19 @@ mod tests {
         assert!(is_our_screenshot("Screenshot 2026-12-26 13-00-00") && is_our_screenshot("Screenshot 2026-12-26 13-00-00 (2)"));
         assert!(!is_our_screenshot("Screenshot From 2026-12-26 13-00-00") && !is_our_screenshot("Screenshot 20261226 130000"));
         assert!(trimmed_name("A trimmed") && trimmed_name("A trimmed (2)") && !trimmed_name("A trimmed one"));
+    }
+
+    #[test]
+    fn fitting_a_size() {
+        let info = Info { seconds: 600.0, start: 0.0, video: "h264".into(), ten_bit: false, width: 2560, height: 1440, fps: 60.0, audio: vec![] };
+        let cut =
+            |seconds: f64, mb: u64| Cut { start: 0.0, end: seconds, exact: true, tracks: vec![(0, String::new())], mix: false, limit: Some(mb * 1_000_000) };
+        let fit = |s, mb| cut(s, mb).fit(&info, 1.0);
+        assert_eq!(fit(5.0, 50).unwrap().height, 1440);
+        let f = fit(30.0, 20).unwrap();
+        assert!((720..=1080).contains(&f.height) && f.fps == 60.0 && f.kbit < 5333, "{f:?}");
+        assert!(fit(60.0, 10).unwrap().fps == 30.0);
+        assert!(fit(600.0, 10).is_err());
     }
 
     #[test]

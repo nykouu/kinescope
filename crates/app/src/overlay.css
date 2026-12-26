@@ -10,3 +10,5 @@
 .k-more { padding: 9px 12px; font-weight: normal; }
 .k-more.k-active { background-color: @destructive_bg_color; color: @destructive_fg_color; }
 .k-live { padding: 3px 8px; margin-left: 6px; border-radius: 6px; background-color: @destructive_bg_color; color: @destructive_fg_color; }
+.k-area { color: @accent_bg_color; }
+.k-hint { padding: 12px 18px; border-radius: 12px; }

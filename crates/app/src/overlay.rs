@@ -1,6 +1,7 @@
 //! The overlay: a few big buttons above whatever is on the screen. Starting it again closes it.
 
 mod client;
+mod select;
 
 use adw::prelude::*;
 use client::{Client, Signal};
@@ -15,17 +16,11 @@ const ID: &str = "io.github.nykouu.Kinescope.Overlay";
 const LINGER: Duration = Duration::from_secs(300);
 
 fn main() -> glib::ExitCode {
+    if std::env::args().nth(1).as_deref() == Some("--select-area") {
+        return select::run();
+    }
     let app = adw::Application::builder().application_id(ID).build();
-    app.connect_startup(|_| {
-        // Dark on every desktop, as it lies on top of games and videos.
-        adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceDark);
-        gtk::gio::resources_register_include!("kinescope.gresource").expect("built in");
-        let display = gdk::Display::default().expect("a display");
-        gtk::IconTheme::for_display(&display).add_resource_path("/io/github/nykouu/Kinescope/icons");
-        let css = gtk::CssProvider::new();
-        css.load_from_string(include_str!("overlay.css"));
-        gtk::style_context_add_provider_for_display(&gdk::Display::default().expect("a display"), &css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
-    });
+    app.connect_startup(|_| look());
     let overlay: Rc<RefCell<Option<View>>> = Rc::default();
     app.connect_activate(move |app| {
         let known = overlay.borrow().clone();
@@ -54,6 +49,18 @@ fn main() -> glib::ExitCode {
         }
     });
     app.run()
+}
+
+/// The colours and icons.
+fn look() {
+    // Dark on every desktop, as it lies on top of games and videos.
+    adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceDark);
+    gtk::gio::resources_register_include!("kinescope.gresource").expect("built in");
+    let display = gdk::Display::default().expect("a display");
+    gtk::IconTheme::for_display(&display).add_resource_path("/io/github/nykouu/Kinescope/icons");
+    let css = gtk::CssProvider::new();
+    css.load_from_string(include_str!("overlay.css"));
+    gtk::style_context_add_provider_for_display(&gdk::Display::default().expect("a display"), &css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
 }
 
 #[derive(Clone)]
@@ -461,6 +468,23 @@ impl Tile {
         self.keys.set_visible(!keys.is_empty());
         self.keys.set_label(keys);
     }
+}
+
+/// Covers a display completely, panels included.
+#[cfg(feature = "layer-shell")]
+fn cover(window: &gtk::ApplicationWindow, monitor: &gdk::Monitor) {
+    use gtk4_layer_shell::{Edge, LayerShell};
+    if place(window, Overlay::Panel) {
+        window.set_monitor(Some(monitor));
+        window.set_anchor(Edge::Top, true);
+    } else {
+        window.fullscreen_on_monitor(monitor);
+    }
+}
+
+#[cfg(not(feature = "layer-shell"))]
+fn cover(window: &gtk::ApplicationWindow, monitor: &gdk::Monitor) {
+    window.fullscreen_on_monitor(monitor);
 }
 
 /// Above everything else where the desktop allows it. Otherwise it is an ordinary window.
