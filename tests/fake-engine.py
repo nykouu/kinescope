@@ -6,11 +6,15 @@ FAKE_DIR holds a log of every start, and switches the test can flip:
   cancel     as if somebody closed the question about the screen
   wide       the picture is too large for H.264
   no-X       the graphics card has no video format X
+  old        an engine from before streams and volumes
+  offline    the stream has nobody to connect to
   slow       takes a second to start, like a person choosing a screen
 """
 import json, os, signal, socket, sys, time
 
 if "--help" in sys.argv:
+    if not os.path.exists(os.environ.get("FAKE_DIR", "") + "/old"):
+        print("volume:<percent> in -a, set-volumes in the control socket, -o env:GSR_OUTPUT")
     print("[-ac aac|opus|flac|mp3|ac3|pcm_s16|pcm_s24]")
     sys.exit(1)
 
@@ -26,13 +30,24 @@ if len(sys.argv) == 2 and sys.argv[1] in LISTS:
 args = {k: v for k, v in zip(sys.argv[1::2], sys.argv[2::2])}
 here = os.environ["FAKE_DIR"]
 replay = "-r" in args
+stream = args.get("-o") == "env:GSR_OUTPUT"
+if stream:
+    args["-o"] = f"{here}/stream"
 with open(f"{here}/starts", "a") as f:
-    f.write(json.dumps({"replay": replay, "args": sys.argv[1:]}) + "\n")
+    f.write(json.dumps({"replay": replay, "args": sys.argv[1:], "address": os.environ.get("GSR_OUTPUT")}) + "\n")
 
 token = args.get("-portal-session-token-filepath")
 if token:
     with open(f"{here}/asked", "a") as f:
         f.write("" if os.path.exists(token) else "asked\n")
+
+if args["-o"].endswith((".png", ".jpg")):
+    if os.path.exists(f"{here}/cancel"):
+        sys.exit(60)
+    if token:
+        open(token, "w").write("chosen")
+    open(args["-o"], "w").write("picture")
+    sys.exit()
 
 # Like the real one: it listens before it has started, but answers later.
 server = socket.socket(socket.AF_UNIX)
@@ -60,6 +75,10 @@ if os.path.exists(f"{here}/cancel"):
 if os.path.exists(f"{here}/slow"):
     time.sleep(1)
 
+if stream and os.path.exists(f"{here}/offline"):
+    print(f"gsr error: Could not open '{os.environ['GSR_OUTPUT']}': Connection refused", file=sys.stderr)
+    sys.exit(1)
+
 stop = False
 paused = []
 
@@ -75,6 +94,10 @@ if not replay:
 server.settimeout(0.05)
 n = 0
 while not stop:
+    if stream and os.path.exists(f"{here}/offline"):
+        print("gsr error: the connection to the stream was lost", file=sys.stderr)
+        os.remove(args["-ipc"])
+        sys.exit(3)
     try:
         client, _ = server.accept()
     except TimeoutError:
@@ -90,6 +113,8 @@ while not stop:
         n += 1
         reply["data"] = f"{args['-o']}/Replay {os.getpid()} {n} {(data or {}).get('seconds', 'all')}.{args['-c']}"
         open(reply["data"], "w").write("clip")
+    elif name == "set-volumes" and not os.path.exists(f"{here}/old"):
+        open(f"{here}/volumes", "a").write(f"{data}\n")
     elif name == "set-paused" and not replay:
         paused.append(data)
         open(f"{here}/paused", "a").write(f"{data}\n")

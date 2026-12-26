@@ -10,15 +10,19 @@ pub struct Item {
     pub name: String,
     pub about: String,
     pub on: bool,
+    /// In percent. None: it can't be changed here
+    pub volume: Option<u32>,
 }
 
 pub enum Edit {
     Switch(usize, bool),
+    Volume(usize, u32),
     Move(usize, usize),
     Rename(usize, String),
     Remove(usize),
 }
 
+type Volume = Option<(gtk::MenuButton, gtk::Scale)>;
 type Changed = Rc<dyn Fn(Edit)>;
 
 #[derive(Clone)]
@@ -26,6 +30,8 @@ pub struct Tracks {
     pub group: adw::PreferencesGroup,
     items: Rc<RefCell<Vec<Item>>>,
     rows: Rc<RefCell<Vec<adw::SwitchRow>>>,
+    /// The buttons and sliders of those that have a volume
+    volumes: Rc<RefCell<Vec<Volume>>>,
     /// The track that was just moved keeps the focus.
     moved: Rc<Cell<Option<usize>>>,
     showing: Rc<Cell<bool>>,
@@ -35,8 +41,8 @@ pub struct Tracks {
 
 impl Tracks {
     pub fn new(group: &adw::PreferencesGroup, removable: bool, changed: impl Fn(Edit) + 'static) -> Self {
-        let (items, rows, moved, showing) = Default::default();
-        Tracks { group: group.clone(), items, rows, moved, showing, removable, changed: Rc::new(changed) }
+        let (items, rows, volumes, moved, showing) = Default::default();
+        Tracks { group: group.clone(), items, rows, volumes, moved, showing, removable, changed: Rc::new(changed) }
     }
 
     pub fn show(&self, items: Vec<Item>) {
@@ -45,7 +51,8 @@ impl Tracks {
         self.showing.set(true);
         if !same {
             self.rows.borrow_mut().drain(..).for_each(|r| self.group.remove(&r));
-            let rows: Vec<_> = (0..items.len()).map(|i| self.row(i, items.len(), &items[i].name)).collect();
+            self.volumes.borrow_mut().clear();
+            let rows: Vec<_> = (0..items.len()).map(|i| self.row(i, items.len(), &items[i])).collect();
             rows.iter().for_each(|r| self.group.add(r));
             if let Some(row) = self.moved.take().and_then(|i| rows.get(i)) {
                 row.grab_focus();
@@ -56,12 +63,18 @@ impl Tracks {
             row.set_active(item.on);
             row.set_subtitle(&glib::markup_escape_text(&item.about));
         }
+        for (v, item) in self.volumes.borrow().iter().zip(&items) {
+            if let (Some((button, scale)), Some(volume)) = (v, item.volume) {
+                button.set_label(&format!("{volume} %"));
+                scale.set_value(volume.into());
+            }
+        }
         *self.items.borrow_mut() = items;
         self.showing.set(false);
     }
 
-    fn row(&self, i: usize, count: usize, name: &str) -> adw::SwitchRow {
-        let row = adw::SwitchRow::builder().title(glib::markup_escape_text(name)).build();
+    fn row(&self, i: usize, count: usize, item: &Item) -> adw::SwitchRow {
+        let row = adw::SwitchRow::builder().title(glib::markup_escape_text(&item.name)).build();
         let handle = gtk::Image::builder().icon_name("list-drag-handle-symbolic").css_classes(["dim-label"]).build();
         handle.set_cursor_from_name(Some("grab"));
         row.add_prefix(&handle);
@@ -84,7 +97,12 @@ impl Tracks {
             .css_classes(["flat"])
             .menu_model(&menu)
             .build();
+        let volume = item.volume.map(|_| self.volume(i));
+        if let Some((button, _)) = &volume {
+            row.add_suffix(button);
+        }
         row.add_suffix(&more);
+        self.volumes.borrow_mut().push(volume);
 
         let me = self.clone();
         let go = Rc::new(move |from: usize, to: usize| {
@@ -140,6 +158,22 @@ impl Tracks {
             }
         });
         row
+    }
+
+    fn volume(&self, i: usize) -> (gtk::MenuButton, gtk::Scale) {
+        let scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 200.0, 5.0);
+        scale.set_width_request(220);
+        scale.add_mark(100.0, gtk::PositionType::Bottom, Some("100 %"));
+        scale.update_property(&[gtk::accessible::Property::Label("Volume")]);
+        let me = self.clone();
+        scale.connect_value_changed(move |s| {
+            if !me.showing.get() {
+                (me.changed)(Edit::Volume(i, s.value().round() as u32));
+            }
+        });
+        let popover = gtk::Popover::builder().child(&scale).build();
+        let button = gtk::MenuButton::builder().popover(&popover).tooltip_text("Volume").css_classes(["flat", "numeric"]).valign(gtk::Align::Center).build();
+        (button, scale)
     }
 
     fn rename(&self, i: usize) {

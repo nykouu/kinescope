@@ -486,7 +486,7 @@ impl Editor {
                     .replace("AC3", "AC-3")
                     .replace("OPUS", "Opus");
                 let place = if t.on && !(several && me.mix.get()) { format!("Track {number} · {codec}") } else { codec };
-                Item { name: t.name.clone(), about: place, on: t.on }
+                Item { name: t.name.clone(), about: place, on: t.on, volume: None }
             });
             let items = items.collect();
             drop(tracks);
@@ -505,7 +505,7 @@ impl Editor {
                         let track = t.remove(from);
                         t.insert(to, track);
                     }
-                    Edit::Remove(_) => {}
+                    Edit::Remove(_) | Edit::Volume(..) => {}
                 }
             }
             s();

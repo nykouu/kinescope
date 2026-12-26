@@ -294,8 +294,12 @@ def shortcuts():
     assert keys() is None and "register" not in happened(), "nothing is asked before it is wanted"
     change(shortcuts=True)
     wait(keys, "they are set up")
-    assert keys() == {"overlay": "Alt+z", "record": "Alt+F9", "save": "Alt+F10"}
+    assert keys() == {"overlay": "Alt+z", "record": "Alt+F9", "save": "Alt+F10", "screenshot": "Alt+F7", "mic": "Alt+F6"}
     assert "register io.github.nykouu.Kinescope" in happened()
+    press("mic")
+    wait(lambda: json.loads(cli("settings"))["mic_muted"], "it is muted")
+    press("screenshot")
+    wait(lambda: (root / "home/Pictures/Screenshots").exists(), "there is a picture")
     press("record")
     wait(lambda: state("Recording") == "on", "it records")
     press("pause")
@@ -415,6 +419,103 @@ def clips_go_to_the_folder_of_their_game():
     change(game_folders=True), cli("save")
     assert len([f for f in files("Replays") if f.is_file()]) == 2, "without a game it stays at the top"
     cli("replay", "off")
+
+
+@test
+def streaming():
+    assert "stream key from Twitch first" in cli("stream", "start", ok=False)
+    assert cli("stream", "key", "twitch", input=" SECRET123\n") == "The key is saved"
+    keys = root / "home/.config/kinescope/stream-keys.json"
+    assert keys.stat().st_mode & 0o777 == 0o600 and "SECRET123" not in cli("settings")
+    cli("record", "start")
+    assert cli("stream", "start") == "Live on Twitch" and state("Stream") == state("Recording") == "on"
+    s = starts()[-1]
+    assert s["address"].startswith("rtmps://") and s["address"].endswith("/app/SECRET123") and "SECRET" not in " ".join(s["args"])
+    assert "-a default_output|default_input" in " ".join(s["args"]), "one track with everything"
+    cli("mic", "off")
+    wait(lambda: (fake / "volumes").exists() and (fake / "volumes").read_text() == "100,0\n" * 2, "both are told")
+    cli("mic", "on")
+    # The connection goes away, and comes back.
+    (fake / "offline").touch()
+    wait(lambda: state("Stream") == "waiting", "it noticed")
+    assert state("Recording") == "on"
+    (fake / "offline").unlink()
+    wait(lambda: state("Stream") == "on", "it is back", 15)
+    login("Sleep"), login("Wake")
+    wait(lambda: state("Recording") == "on", "the recording goes on")
+    assert state("Stream") == "off", "but nobody is on air by surprise"
+    cli("record", "stop")
+    (fake / "offline").touch()
+    said = cli("stream", "start", ok=False)
+    assert "Connection refused" in said and "SECRET" not in said and "SECRET" not in log.read_text()
+    change(stream={"site": "custom", "server": "http://x"})
+    assert "rtmp://" in cli("stream", "start", ok=False)
+
+
+@test
+def volumes():
+    cli("replay", "on"), cli("record", "start")
+    cli("volume", "desktop", "50"), cli("volume", "2", "150%")
+    wait(lambda: (fake / "volumes").exists() and (fake / "volumes").read_text().split() == ["50,100"] * 2 + ["50,150"] * 2, "both are told")
+    assert len(starts()) == 2, "without starting again"
+    cli("record", "stop"), cli("record", "start")
+    assert "name:Desktop|volume:50|default_output" in starts()[-1]["args"] and "name:Microphone|volume:150|default_input" in starts()[-1]["args"]
+    assert "0 to 200" in cli("volume", "1", "900", ok=False) and "no such track" in cli("volume", "x", "5", ok=False)
+    # An engine that doesn't know volumes still has to keep the microphone silent.
+    cli("record", "stop"), (fake / "old").touch(), cli("mic", "off")
+    cli("record", "start")
+    a = " ".join(starts()[-1]["args"])
+    assert "volume:" not in a and "default_input" not in a and "default_output" in a
+    cli("record", "stop"), cli("replay", "off")
+    assert "newest version" in cli("stream", "start", ok=False) or "stream key" in cli("stream", "start", ok=False)
+
+
+@test
+def screenshots():
+    desktop()
+    path = pathlib.Path(cli("screenshot").removeprefix("Saved "))
+    assert path.parent == root / "home/Pictures/Screenshots" and path.suffix == ".png" and path.exists()
+    wait(lambda: "notify Screenshot Saved" in happened(), "it is shown")
+    g = game(LUTRIS_GAME_UUID="1", GAME_NAME="osu!")
+    change(picture="jpg")
+    path = pathlib.Path(cli("screenshot").removeprefix("Saved "))
+    assert path.parent.name == "osu!" and path.suffix == ".jpg"
+    g.kill(), g.wait(), (fake / "cancel").touch()
+    assert "No screen was chosen" in cli("screenshot", ok=False)
+
+
+@test
+def replay_only_in_games():
+    s = json.loads(cli("settings"))
+    change(replay=s["replay"] | {"only_in_games": True}, games=[{"name": "Chess", "replay": False}, {"name": "osu!", "seconds": 45, "fps": 120}])
+    time.sleep(0.2)
+    assert "Starts with the next game" in cli("replay", "on") and state("Instant Replay") == "waiting" and not starts()
+    assert "Starts with the next game" in cli("save", ok=False)
+    g = game(LUTRIS_GAME_UUID="1", GAME_NAME="osu!")
+    wait(lambda: state("Instant Replay") == "on", "it starts with the game")
+    a = " ".join(starts()[-1]["args"])
+    assert "-r 45 " in a and "-f 120 " in a
+    cli("save")
+    chess = game(LUTRIS_GAME_UUID="2", GAME_NAME="Chess")
+    wait(lambda: state("Instant Replay") == "waiting", "not in this one")
+    chess.kill(), chess.wait()
+    wait(lambda: state("Instant Replay") == "on", "it goes on")
+    login("Sleep"), login("Wake")
+    wait(lambda: state("Instant Replay") == "on", "also after sleep")
+    g.kill(), g.wait()
+    time.sleep(1)
+    assert state("Instant Replay") == "on", "there is time to save the end"
+    change(replay=s["replay"] | {"only_in_games": False})
+    n = len(starts())
+    time.sleep(0.5)
+    assert state("Instant Replay") == "on"
+    # A restarted service waits as well.
+    change(replay=s["replay"] | {"only_in_games": True})
+    p = next(p for p in reversed(started) if "kinescope-service" in str(p.args))
+    p.terminate(), p.wait(10), service()
+    wait(lambda: state("Instant Replay") == "waiting", "it waits for a game")
+    cli("replay", "off")
+    assert state("Instant Replay") == "off"
 
 
 def clean():

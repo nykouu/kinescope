@@ -1,13 +1,15 @@
 //! What the app, the overlay and the command line talk to.
 
-use crate::job::{Job, Order, State};
+use crate::job::{Event, Job, Order, State, Status};
+use crate::screenshot;
 use kinescope_core::autostart;
 use kinescope_core::engine::{self, Role};
 use kinescope_core::settings::{Replay, Settings};
+use kinescope_core::stream::{self, Site};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 use zbus::fdo::Error;
 use zbus::object_server::{InterfaceRef, SignalEmitter};
 
@@ -17,6 +19,14 @@ pub const PATH: &str = "/io/github/nykouu/Kinescope/Service";
 pub struct Service {
     pub recording: Job,
     pub replay: Job,
+    pub stream: Job,
+    pub events: mpsc::UnboundedSender<Event>,
+    /// The game that is running, if any setting depends on it
+    pub game: Arc<Mutex<Option<String>>>,
+    /// Asks for a new look at the games
+    pub again: Arc<tokio::sync::Notify>,
+    /// Only one screenshot at a time
+    pub camera: tokio::sync::Mutex<()>,
     pub settings: Arc<Mutex<Settings>>,
     pub quit: Arc<tokio::sync::Notify>,
     /// Follows the setting
@@ -39,13 +49,54 @@ impl Service {
         settings.save(&Settings::path()).map_err(|e| failed(format!("The settings could not be saved: {e}")))
     }
 
+    /// Uses new settings wherever something is running.
+    fn apply(&self, new: Settings) -> Result<(), Error> {
+        let old = self.settings.lock().unwrap().clone();
+        let game = self.game.lock().unwrap().clone();
+        let replay =
+            |s: &Settings| engine::arguments(&engine::at_full_volume(s.clone().for_game(game.as_deref())), Role::Replay, None, &s.replays(), Path::new(""));
+        let restart = replay(&new) != replay(&old);
+        let volume = engine::volumes(&new) != engine::volumes(&old);
+        self.change(|s| *s = new)?;
+        self.recording.send(Order::Reconsider);
+        if restart {
+            self.replay.send(Order::Restart);
+        }
+        if volume {
+            // Only with the same tracks as before do the new volumes fit.
+            let tracks = |s: &Settings| s.tracks.iter().filter(|t| t.on).map(|t| t.sources.clone()).collect::<Vec<_>>();
+            let new = self.settings.lock().unwrap().clone();
+            if tracks(&new) == tracks(&old) {
+                [&self.recording, &self.stream].into_iter().chain((!restart).then_some(&self.replay)).for_each(|j| j.send(Order::Volume));
+            }
+        }
+        self.again.notify_one();
+        Ok(())
+    }
+
+    async fn shoot(&self) -> Result<String, String> {
+        let _one = self.camera.lock().await;
+        let settings = self.settings.lock().unwrap().clone();
+        let path = screenshot::take(settings).await?;
+        let _ = self.events.send(Event::Saved(Role::Screenshot, path.clone()));
+        Ok(path.display().to_string())
+    }
+
+    fn job(&self, kind: &str) -> &Job {
+        match kind {
+            "replay" => &self.replay,
+            "stream" => &self.stream,
+            _ => &self.recording,
+        }
+    }
+
     pub async fn set_shortcuts(&self, me: &InterfaceRef<Service>, keys: String) {
         *self.shortcuts.lock().unwrap() = keys;
         let _ = self.shortcuts_changed(me.signal_emitter()).await;
     }
 
     /// Somebody pressed a shortcut. Nobody waits for an answer, so problems are shown another way.
-    pub async fn press(&self, id: &str) {
+    pub async fn press(&self, me: &InterfaceRef<Service>, id: &str) {
         let recording = self.recording.status.borrow().state;
         let result = match id {
             "overlay" => overlay(),
@@ -53,11 +104,27 @@ impl Service {
             "record" => self.recording.ask(Order::Stop).await.map(drop),
             "pause" => self.recording.ask(|r| Order::Pause(recording != State::Paused, r)).await,
             "save" => self.replay.ask(|r| Order::Save(0, r)).await.map(drop),
+            "screenshot" => self.shoot().await.map(drop),
+            "mic" => {
+                let mut new = self.settings.lock().unwrap().clone();
+                new.mic_muted = !new.mic_muted;
+                let result = self.apply(new).map_err(|e| e.to_string());
+                let _ = self.settings_changed(me.signal_emitter()).await;
+                result
+            }
             _ => Ok(()),
         };
         if let Err(e) = result {
             self.recording.tell(e);
         }
+    }
+}
+
+fn seconds(status: &Status) -> u64 {
+    if status.state == State::Off {
+        0
+    } else {
+        status.elapsed().as_secs()
     }
 }
 
@@ -100,6 +167,38 @@ impl Service {
         self.replay.ask(|r| Order::Save(seconds, r)).await.map_err(failed)
     }
 
+    /// Returns once it is on air, with the name of the site.
+    async fn start_stream(&self) -> Result<String, Error> {
+        self.stream.ask(Order::Start).await.map_err(failed)
+    }
+
+    async fn stop_stream(&self) -> Result<(), Error> {
+        self.stream.ask(Order::Stop).await.map(drop).map_err(failed)
+    }
+
+    /// site: twitch, youtube or custom. An empty key removes it. Keys can't be read back, only whether there is one.
+    fn set_stream_key(&self, site: &str, key: &str) -> Result<(), Error> {
+        let site = Site::from_id(site).ok_or_else(|| Error::InvalidArgs("There is twitch, youtube and custom".into()))?;
+        stream::set_key(site, key).map_err(|e| failed(format!("The key could not be saved: {e}")))
+    }
+
+    fn has_stream_key(&self, site: &str) -> bool {
+        Site::from_id(site).and_then(stream::key).is_some()
+    }
+
+    /// Returns the path of the picture.
+    async fn take_screenshot(&self) -> Result<String, Error> {
+        self.shoot().await.map_err(failed)
+    }
+
+    /// Records silence instead of the microphones, or the microphones again.
+    async fn set_mic_muted(&self, muted: bool, #[zbus(signal_emitter)] emitter: SignalEmitter<'_>) -> Result<(), Error> {
+        let mut new = self.settings.lock().unwrap().clone();
+        new.mic_muted = muted;
+        self.apply(new)?;
+        Ok(self.settings_changed(&emitter).await?)
+    }
+
     /// Forgets the screen, so the desktop asks again.
     fn choose_screen(&self) {
         engine::forget_screen();
@@ -119,14 +218,9 @@ impl Service {
         if new == old {
             return Ok(());
         }
-        let engine = |s: &Settings| engine::arguments(s, Role::Replay, None, &s.replays(), Path::new(""));
-        let restart = engine(&new) != engine(&old);
         // Its switch goes through SetReplay.
-        self.change(|s| *s = Settings { replay: Replay { on: s.replay.on, ..new.replay.clone() }, ..new.clone() })?;
-        self.recording.send(Order::Reconsider);
-        if restart {
-            self.replay.send(Order::Restart);
-        }
+        let on = old.replay.on;
+        self.apply(Settings { replay: Replay { on, ..new.replay.clone() }, ..new })?;
         Ok(self.settings_changed(&emitter).await?)
     }
 
@@ -163,18 +257,23 @@ impl Service {
 
     /// Seconds recorded, without pauses.
     fn elapsed(&self) -> u64 {
-        let status = self.recording.status.borrow();
-        if status.state == State::Off {
-            0
-        } else {
-            status.elapsed().as_secs()
-        }
+        seconds(&self.recording.status.borrow())
+    }
+
+    /// Seconds on air.
+    fn stream_elapsed(&self) -> u64 {
+        seconds(&self.stream.status.borrow())
+    }
+
+    /// off, starting, on or waiting (to try again).
+    #[zbus(property)]
+    fn stream(&self) -> &'static str {
+        self.stream.status.borrow().state.id()
     }
 
     /// What is different from the settings and why, such as another video format for a very wide picture. Usually empty.
     fn note(&self, kind: &str) -> String {
-        let job = if kind == "replay" { &self.replay } else { &self.recording };
-        job.status.borrow().note.clone()
+        self.job(kind).status.borrow().note.clone()
     }
 
     #[zbus(property(emits_changed_signal = "const"))]
@@ -182,7 +281,7 @@ impl Service {
         env!("CARGO_PKG_VERSION")
     }
 
-    /// kind: recording or replay.
+    /// kind: recording, replay or screenshot.
     #[zbus(signal)]
     pub async fn clip_saved(emitter: &SignalEmitter<'_>, path: &str, kind: &str) -> zbus::Result<()>;
 

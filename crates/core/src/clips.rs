@@ -11,6 +11,7 @@ use std::time::SystemTime;
 use std::{fs, io};
 
 const EXTENSIONS: [&str; 5] = ["mp4", "mov", "mkv", "webm", "ts"];
+const PICTURES: [&str; 4] = ["png", "jpg", "jpeg", "webp"];
 /// Marks files that are still being written.
 const UNFINISHED: &str = ".kinescope-";
 
@@ -18,6 +19,7 @@ const UNFINISHED: &str = ".kinescope-";
 pub enum Kind {
     Recording,
     Replay,
+    Screenshot,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,7 +48,7 @@ impl Clip {
 
 /// All clips, the newest first. `recording`: one is being recorded right now, and is left out.
 pub fn find(s: &Settings, recording: bool) -> Vec<Clip> {
-    let (recordings, replays) = (s.recordings(), s.replays());
+    let (recordings, replays, screenshots) = (s.recordings(), s.replays(), s.screenshots());
     let mut clips = Vec::new();
     let mut look = |root: &Path, kind: Kind| {
         let mut here = files(root, "", kind, root == replays && root == recordings);
@@ -59,7 +61,7 @@ pub fn find(s: &Settings, recording: bool) -> Vec<Clip> {
         for dir in fs::read_dir(root).into_iter().flatten().flatten().filter(|d| d.path().is_dir()) {
             let name = dir.file_name().to_string_lossy().into_owned();
             // One of the two folders may be inside the other.
-            if !name.starts_with('.') && ![&recordings, &replays].contains(&&dir.path()) {
+            if !name.starts_with('.') && ![&recordings, &replays, &screenshots].contains(&&dir.path()) {
                 clips.extend(files(&dir.path(), &name, kind, root == replays && root == recordings));
             }
         }
@@ -68,6 +70,7 @@ pub fn find(s: &Settings, recording: bool) -> Vec<Clip> {
     if replays != recordings {
         look(&replays, Kind::Replay);
     }
+    look(&screenshots, Kind::Screenshot);
     clips.sort_by(|a, b| b.time.cmp(&a.time).then_with(|| a.path.cmp(&b.path)));
     clips
 }
@@ -79,7 +82,8 @@ fn files(dir: &Path, game: &str, kind: Kind, guess: bool) -> Vec<Clip> {
         let extension = path.extension()?.to_str()?.to_lowercase();
         let name = path.file_name()?.to_string_lossy().into_owned();
         let m = fs::metadata(&path).ok().filter(|m| m.is_file() && m.len() > 0)?;
-        if !EXTENSIONS.contains(&extension.as_str()) || name.starts_with('.') {
+        let wanted: &[&str] = if kind == Kind::Screenshot { &PICTURES } else { &EXTENSIONS };
+        if !wanted.contains(&extension.as_str()) || name.starts_with('.') {
             return None;
         }
         let kind = if guess && name.starts_with("Replay") { Kind::Replay } else { kind };
@@ -90,7 +94,11 @@ fn files(dir: &Path, game: &str, kind: Kind, guess: bool) -> Vec<Clip> {
 
 /// Moves a clip to a game's folder, or out of all of them with an empty name. Gives its new place.
 pub fn move_to_game(s: &Settings, clip: &Clip, game: &str) -> io::Result<PathBuf> {
-    let root = if clip.kind == Kind::Replay { s.replays() } else { s.recordings() };
+    let root = match clip.kind {
+        Kind::Recording => s.recordings(),
+        Kind::Replay => s.replays(),
+        Kind::Screenshot => s.screenshots(),
+    };
     into_folder(&clip.path, &root, game)
 }
 
@@ -199,7 +207,12 @@ fn parse_info(json: &[u8]) -> Option<Info> {
 
 /// A picture of a moment, as JPEG.
 pub fn frame(path: &Path, at: f64, height: u32) -> Result<Vec<u8>, String> {
-    let mut args = strings(&["-v", "error", "-ss", &format!("{at:.3}"), "-i"]);
+    let mut args = strings(&["-v", "error"]);
+    // Pictures have no time.
+    if at > 0.0 {
+        args.extend(strings(&["-ss", &format!("{at:.3}")]));
+    }
+    args.push("-i".into());
     args.push(file(path));
     args.extend(strings(&[
         "-map",
@@ -233,7 +246,7 @@ pub fn preview(clip: &Clip) -> Result<(Vec<u8>, f64), String> {
     if let Some(known) = kept() {
         return Ok(known);
     }
-    let seconds = info(&clip.path)?.seconds;
+    let seconds = if clip.kind == Kind::Screenshot { 0.0 } else { info(&clip.path)?.seconds };
     // Not the very beginning, which is often a menu or black.
     let data = frame(&clip.path, seconds * 0.4, 270).or_else(|_| frame(&clip.path, 0.0, 270))?;
     let _ = fs::create_dir_all(cache_dir());
@@ -389,7 +402,14 @@ mod tests {
     #[test]
     fn finding_and_moving() {
         let root = std::env::temp_dir().join(format!("kinescope-clips-{}", std::process::id()));
-        let s = Settings { recordings_folder: Some(root.clone()), replays_folder: Some(root.join("Replays")), ..Default::default() };
+        let s = Settings {
+            recordings_folder: Some(root.clone()),
+            replays_folder: Some(root.join("Replays")),
+            screenshots_folder: Some(root.join("Shots")),
+            ..Default::default()
+        };
+        fs::create_dir_all(root.join("Shots")).unwrap();
+        fs::write(root.join("Shots/View.png"), "x").unwrap();
         fs::create_dir_all(root.join("Replays/Hades II")).unwrap();
         for f in ["Recording 1.mp4", "Recording 2.mp4", "notes.txt", ".kinescope-1.mp4", "Replays/Replay_3.mkv", "Replays/Hades II/Boss.mp4"] {
             fs::write(root.join(f), "x").unwrap();
@@ -405,9 +425,10 @@ mod tests {
             clip("Recording 1", "", Kind::Recording),
             clip("Recording 2", "", Kind::Recording),
             clip("Replay 3", "", Kind::Replay),
+            clip("View", "", Kind::Screenshot),
         ];
         assert_eq!(titles(false), all);
-        assert_eq!(titles(true).len(), 3, "not the one that is being recorded");
+        assert_eq!(titles(true).len(), 4, "not the one that is being recorded");
         let boss = find(&s, false).into_iter().find(|c| c.title() == "Boss").unwrap();
         assert_eq!(move_to_game(&s, &boss, "").unwrap(), root.join("Replays/Boss.mp4"));
         assert!(!root.join("Replays/Hades II").exists());

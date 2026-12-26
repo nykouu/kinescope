@@ -35,6 +35,11 @@ pub fn run() -> Result<(), String> {
             say(Mark::Good, format!("Engine {} at {}", version.trim(), program.display()));
             if engine::has_our_formats(&program) {
                 say(Mark::Good, "The engine has PCM, FLAC and AC-3".into());
+                if engine::has_our_controls(&program) {
+                    say(Mark::Good, "The engine can stream and change the volume while it runs".into());
+                } else {
+                    say(Mark::Bad, "This engine is too old for streaming and track volumes. engine/build.sh builds a new one".into());
+                }
             } else {
                 say(Mark::Bad, "This engine has no PCM, FLAC or AC-3, which the Editing and Archive presets need. engine/build.sh builds one that does".into());
             }

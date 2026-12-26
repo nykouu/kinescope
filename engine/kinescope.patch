@@ -1,3 +1,15 @@
+diff --git a/include/cli/ipc.h b/include/cli/ipc.h
+index 0c4c076..0c32e1f 100644
+--- a/include/cli/ipc.h
++++ b/include/cli/ipc.h
+@@ -25,6 +25,7 @@ typedef struct {
+     bool (*stop)(char *error_message, size_t error_message_size, void *userdata);
+     bool (*toggle_pause)(char *error_message, size_t error_message_size, void *userdata);
+     bool (*set_paused)(bool paused, char *error_message, size_t error_message_size, void *userdata);
++    bool (*set_volumes)(const int *volumes, size_t num_volumes, char *error_message, size_t error_message_size, void *userdata);
+     bool (*toggle_replay_recording)(char *error_message, size_t error_message_size, void *userdata);
+     bool (*start_replay_recording)(char *error_message, size_t error_message_size, void *userdata);
+     bool (*stop_replay_recording)(char *error_message, size_t error_message_size, void *userdata);
 diff --git a/include/defs.h b/include/defs.h
 index 9623f18..7e03c9a 100644
 --- a/include/defs.h
@@ -12,8 +24,125 @@ index 9623f18..7e03c9a 100644
  } gsr_audio_codec;
  
  typedef enum {
+diff --git a/include/encoder/encoder.h b/include/encoder/encoder.h
+index 54b558d..0f4c61c 100644
+--- a/include/encoder/encoder.h
++++ b/include/encoder/encoder.h
+@@ -6,6 +6,7 @@
+ #include <stdint.h>
+ #include <stddef.h>
+ #include <pthread.h>
++#include <stdatomic.h>
+ 
+ #define GSR_MAX_RECORDING_DESTINATIONS 128
+ 
+@@ -43,6 +44,8 @@ typedef struct {
+     gsr_encoder_recording_destination recording_destinations[GSR_MAX_RECORDING_DESTINATIONS];
+     size_t num_recording_destinations;
+     size_t recording_destination_id_counter;
++
++    atomic_int write_failed; /* A packet could not be written, for example because the connection was lost */
+ } gsr_encoder;
+ 
+ bool gsr_encoder_init(gsr_encoder *self, gsr_replay_storage replay_storage, size_t replay_buffer_num_packets, double replay_buffer_time, const char *replay_directory);
+diff --git a/include/ffmpeg_utils.h b/include/ffmpeg_utils.h
+index 621cb0a..b9ec014 100644
+--- a/include/ffmpeg_utils.h
++++ b/include/ffmpeg_utils.h
+@@ -2,6 +2,7 @@
+ #define GSR_FFMPEG_UTILS_H
+ 
+ #include <stdbool.h>
++#include <libavformat/avio.h>
+ 
+ typedef struct AVFormatContext AVFormatContext;
+ typedef struct AVFrame AVFrame;
+@@ -18,6 +19,14 @@ void gsr_av_format_context_mark_packet_written(AVFormatContext *av_format_contex
+ */
+ int gsr_av_format_context_write_trailer(AVFormatContext *av_format_context);
+ 
++/*
++    A connection that hangs would otherwise block forever. Operations on an output that has this callback fail
++    when they take too long. There is only one stream in a process, and only one operation at a time.
++*/
++AVIOInterruptCB gsr_network_interrupt_callback(void);
++void gsr_network_operation_begin(void);
++void gsr_network_operation_end(void);
++
+ AVFrame* gsr_hw_frame_alloc(AVBufferRef *hw_frames_ctx);
+ /*
+     Replaces the hardware buffer of |frame| with a new one from its frame pool while keeping the frame properties (pts, color properties and side data).
+diff --git a/include/recorder/audio_capture.h b/include/recorder/audio_capture.h
+index 1909b24..f30eb17 100644
+--- a/include/recorder/audio_capture.h
++++ b/include/recorder/audio_capture.h
+@@ -36,6 +36,8 @@ struct gsr_audio_device_capture {
+     AVFrame *frame;
+     pthread_t thread;
+     bool thread_created;
++    atomic_int volume; /* In percent. Can change at any time */
++    float gain; /* The gain of the previous frame. Only used by the thread */
+     gsr_audio_device_thread_userdata thread_userdata;
+ };
+ 
+@@ -45,6 +47,7 @@ struct gsr_audio_track {
+     AVCodecContext *codec_context;
+     gsr_audio_device_capture *audio_devices;
+     size_t num_audio_devices;
++    size_t num_audio_inputs; /* All application audio is one device */
+     AVFilterGraph *graph;
+     AVFilterContext *sink;
+     int stream_index;
+@@ -74,6 +77,8 @@ void gsr_audio_capture_deinit(gsr_audio_capture *self);
+ bool gsr_audio_capture_add_track(gsr_audio_capture *self, const gsr_audio_track *track);
+ /* Allocates the silence buffer and starts one thread per audio device, plus the amix thread when |uses_amix| is set */
+ int gsr_audio_capture_start(gsr_audio_capture *self, int audio_max_frame_size, bool uses_amix);
++/* |volumes| has one value in percent for each audio input of all tracks, in order. Missing ones stay as they are */
++void gsr_audio_capture_set_volumes(gsr_audio_capture *self, const int *volumes, size_t num_volumes);
+ void gsr_audio_capture_join_threads(gsr_audio_capture *self);
+ void gsr_audio_capture_flush(gsr_audio_capture *self);
+ void gsr_audio_capture_lock_filter(gsr_audio_capture *self);
+diff --git a/include/recorder/audio_input.h b/include/recorder/audio_input.h
+index f6cb87e..e70d308 100644
+--- a/include/recorder/audio_input.h
++++ b/include/recorder/audio_input.h
+@@ -7,6 +7,7 @@
+ 
+ #define GSR_AUDIO_INPUT_NAME_MAX_SIZE 256
+ #define GSR_AUDIO_TRACK_NAME_MAX_SIZE 512
++#define GSR_AUDIO_MAX_VOLUME 400
+ 
+ typedef enum {
+     GSR_AUDIO_INPUT_TYPE_DEVICE,
+@@ -17,11 +18,13 @@ typedef struct {
+     char name[GSR_AUDIO_INPUT_NAME_MAX_SIZE];
+     gsr_audio_input_type type;
+     bool inverted;
++    int volume; /* In percent */
+ } gsr_audio_input;
+ 
+ typedef struct {
+     char track_name[GSR_AUDIO_TRACK_NAME_MAX_SIZE];
+     bool has_custom_name;
++    int volume; /* In percent, for the audio inputs that are parsed next */
+     gsr_audio_input *items;
+     size_t num_items;
+     size_t capacity_items;
+diff --git a/include/recorder/recorder.h b/include/recorder/recorder.h
+index 9ff13bd..f498f04 100644
+--- a/include/recorder/recorder.h
++++ b/include/recorder/recorder.h
+@@ -50,6 +50,8 @@ void gsr_recorder_stop(gsr_recorder *self);
+ void gsr_recorder_toggle_pause(gsr_recorder *self);
+ /* Does nothing when the recording is already paused/unpaused */
+ void gsr_recorder_set_paused(gsr_recorder *self, bool paused);
++/* See gsr_audio_capture_set_volumes */
++void gsr_recorder_set_volumes(gsr_recorder *self, const int *volumes, size_t num_volumes);
+ void gsr_recorder_toggle_replay_recording(gsr_recorder *self);
+ /* Does nothing when a recording is already running */
+ void gsr_recorder_start_replay_recording(gsr_recorder *self);
 diff --git a/src/args_parser.c b/src/args_parser.c
-index 1f49458..d9824a7 100644
+index 1f49458..7a93ba0 100644
 --- a/src/args_parser.c
 +++ b/src/args_parser.c
 @@ -43,6 +43,9 @@ static const ArgEnum audio_codec_enums[] = {
@@ -26,8 +155,11 @@ index 1f49458..d9824a7 100644
  };
  
  static const ArgEnum video_encoder_enums[] = {
-@@ -202,7 +205,7 @@ static void usage(void) {
+@@ -200,9 +203,10 @@ static double args_get_double_by_key(Arg *args, int num_args, const char *key, d
+ static void usage(void) {
+     const bool inside_flatpak = getenv("FLATPAK_ID") != NULL;
      const char *program_name = inside_flatpak ? "flatpak run --command=gpu-screen-recorder com.dec05eba.gpu_screen_recorder" : "gpu-screen-recorder";
++    printf("Kinescope's version: volume:<percent> in -a, set-volumes in the control socket, -o env:GSR_OUTPUT\n");
      printf("usage: %s [-w <window_id|monitor|focused|portal|region|v4l2_device_path>] [-c <container_format>] [-s WxH] [-region WxH+X+Y] [-f <fps>] [-a <audio_input>] "
             "[-q <quality>] [-r <replay_buffer_size_sec>] [-replay-storage ram|disk] [-restart-replay-on-save yes|no] "
 -           "[-k h264|hevc|av1|vp8|vp9|hevc_hdr|av1_hdr|hevc_10bit|av1_10bit] [-ac aac|opus|flac|mp3] [-ab <bitrate>] [-fm cfr|vfr|content] "
@@ -35,7 +167,7 @@ index 1f49458..d9824a7 100644
             "[-bm auto|qp|vbr|cbr] [-cr limited|full] [-pixfmt yuv420|yuv444] [-tune performance|quality] [-df yes|no] [-sc <script_path>] [-p <plugin_path>] "
             "[-cursor yes|no] [-keyint <value>] [-restore-portal-session yes|no] [-portal-session-token-filepath filepath] [-encoder gpu|cpu] "
             "[-fallback-cpu-encoding yes|no] [-o <output_file>] [-ro <output_directory>] [-ffmpeg-opts <options>] [-ffmpeg-video-opts <options>] [-ffmpeg-audio-opts <options>] "
-@@ -304,11 +307,6 @@ static bool args_parser_set_values(args_parser *self) {
+@@ -304,11 +308,6 @@ static bool args_parser_set_values(args_parser *self) {
          gsr_log(GSR_LOG_LEVEL_INFO, "the overclock option (-oc) is deprecated and no longer has any effect as it's no longer needed (on GPUs that are 12 years old or younger)");
      }
  
@@ -47,6 +179,119 @@ index 1f49458..d9824a7 100644
      self->settings.portal_session_token_filepath = args_get_value_by_key(self->args, NUM_ARGS, "-portal-session-token-filepath");
      if(self->settings.portal_session_token_filepath) {
          int len = strlen(self->settings.portal_session_token_filepath);
+@@ -423,6 +422,14 @@ static bool args_parser_set_values(args_parser *self) {
+     self->settings.is_replaying = self->settings.replay_buffer_size_secs != -1;
+     self->settings.is_livestream = false;
+     self->settings.filename = args_get_value_by_key(self->args, NUM_ARGS, "-o");
++    /* Everybody on this computer can read the arguments of a process, but not its environment. That's needed for stream keys */
++    if(self->settings.filename && strcmp(self->settings.filename, "env:GSR_OUTPUT") == 0) {
++        self->settings.filename = getenv("GSR_OUTPUT");
++        if(!self->settings.filename) {
++            gsr_log(GSR_LOG_LEVEL_ERROR, "the environment variable GSR_OUTPUT is not set");
++            return false;
++        }
++    }
+     if(self->settings.filename) {
+         self->settings.is_livestream = is_livestream_path(self->settings.filename);
+         if(self->settings.is_livestream) {
+diff --git a/src/cli/ipc.c b/src/cli/ipc.c
+index 2679625..cefd5dd 100644
+--- a/src/cli/ipc.c
++++ b/src/cli/ipc.c
+@@ -7,6 +7,7 @@
+ #include "../../include/recorder/replay_save.h"
+ #include "../../include/json.h"
+ #include "../../include/log.h"
++#include "../../include/recorder/audio_input.h"
+ 
+ #include <stdio.h>
+ #include <string.h>
+@@ -29,6 +30,7 @@
+ #endif
+ 
+ #define GSR_IPC_MAX_REQUEST_NAME_SIZE 64
++#define GSR_IPC_MAX_VOLUMES 64
+ #define GSR_IPC_MAX_EVENTS (2 + GSR_IPC_MAX_CLIENTS*2)
+ #define GSR_IPC_SHUTDOWN_SEND_TIMEOUT_MILLISECONDS 1000
+ #define GSR_IPC_SOCKET_MODE 0600
+@@ -396,6 +398,34 @@ static bool ipc_request_get_set_paused_state(const gsr_ipc_request *request, boo
+     return false;
+ }
+ 
++/* A string with one volume in percent for each audio input: "100,50,0" */
++static bool ipc_request_get_volumes(const gsr_ipc_request *request, int *volumes, size_t *num_volumes, char *error_message, size_t error_message_size) {
++    *num_volumes = 0;
++    if(request->has_data && request->data.type == SJ_STRING) {
++        const char *c = request->data.start;
++        while(c < request->data.end && *num_volumes < GSR_IPC_MAX_VOLUMES) {
++            int volume = 0;
++            bool has_digits = false;
++            for(; c < request->data.end && *c >= '0' && *c <= '9'; ++c) {
++                has_digits = true;
++                volume = volume * 10 + (*c - '0');
++                if(volume > GSR_AUDIO_MAX_VOLUME)
++                    volume = GSR_AUDIO_MAX_VOLUME;
++            }
++            if(!has_digits || (c < request->data.end && *c != ','))
++                break;
++            volumes[*num_volumes] = volume;
++            ++*num_volumes;
++            if(c == request->data.end)
++                return true;
++            ++c;
++        }
++    }
++
++    snprintf(error_message, error_message_size, "expected 'data' to be volumes in percent, for example \"100,50\"");
++    return false;
++}
++
+ static bool ipc_request_name_to_deferred_request_type(const char *name, gsr_ipc_deferred_request_type *type) {
+     if(strcmp(name, "stop") == 0) {
+         *type = GSR_IPC_DEFERRED_REQUEST_STOP;
+@@ -471,6 +501,15 @@ static bool ipc_handle_request(gsr_ipc *self, const gsr_ipc_request *request, ch
+         return self->handlers.set_paused(paused, error_message, error_message_size, self->handlers.userdata);
+     }
+ 
++    if(strcmp(request->name, "set-volumes") == 0) {
++        int volumes[GSR_IPC_MAX_VOLUMES];
++        size_t num_volumes = 0;
++        if(!ipc_request_get_volumes(request, volumes, &num_volumes, error_message, error_message_size))
++            return false;
++
++        return self->handlers.set_volumes(volumes, num_volumes, error_message, error_message_size, self->handlers.userdata);
++    }
++
+     if(strcmp(request->name, "toggle-replay-recording") == 0)
+         return self->handlers.toggle_replay_recording(error_message, error_message_size, self->handlers.userdata);
+ 
+diff --git a/src/cli/main.c b/src/cli/main.c
+index 6e90838..0bcdb7a 100644
+--- a/src/cli/main.c
++++ b/src/cli/main.c
+@@ -148,6 +148,14 @@ static bool ipc_set_paused_handler(bool paused, char *error_message, size_t erro
+     return true;
+ }
+ 
++static bool ipc_set_volumes_handler(const int *volumes, size_t num_volumes, char *error_message, size_t error_message_size, void *userdata) {
++    (void)error_message;
++    (void)error_message_size;
++    (void)userdata;
++    gsr_recorder_set_volumes(recorder, volumes, num_volumes);
++    return true;
++}
++
+ static bool ipc_toggle_replay_recording_handler(char *error_message, size_t error_message_size, void *userdata) {
+     const gsr_recorder_settings *settings = userdata;
+     if(!settings->replay_recording_directory) {
+@@ -488,6 +496,7 @@ static int record(args_parser *arg_parser, gsr_windowing *windowing, gsr_capture
+     ipc_handlers.stop = ipc_stop_handler;
+     ipc_handlers.toggle_pause = ipc_toggle_pause_handler;
+     ipc_handlers.set_paused = ipc_set_paused_handler;
++    ipc_handlers.set_volumes = ipc_set_volumes_handler;
+     ipc_handlers.toggle_replay_recording = ipc_toggle_replay_recording_handler;
+     ipc_handlers.start_replay_recording = ipc_start_replay_recording_handler;
+     ipc_handlers.stop_replay_recording = ipc_stop_replay_recording_handler;
 diff --git a/src/defs.c b/src/defs.c
 index 43d8199..c0ece6e 100644
 --- a/src/defs.c
@@ -61,8 +306,81 @@ index 43d8199..c0ece6e 100644
      }
      assert(false);
      return "";
+diff --git a/src/encoder/encoder.c b/src/encoder/encoder.c
+index 4d5a1aa..5f38a9c 100644
+--- a/src/encoder/encoder.c
++++ b/src/encoder/encoder.c
+@@ -194,10 +194,13 @@ void gsr_encoder_receive_packets(gsr_encoder *self, AVCodecContext *codec_contex
+                 av_packet_rescale_ts(av_packet, codec_context->time_base, recording_destination->stream->time_base);
+                 // TODO: Is av_interleaved_write_frame needed?. Answer: might be needed for mkv but dont use it! it causes frames to be inconsistent, skipping frames and duplicating frames.
+                 // TODO: av_interleaved_write_frame might be needed for cfr, or always for flv
+-                const int ret = av_write_frame(recording_destination->format_context, av_packet);
++                gsr_network_operation_begin();
++                const int ret = atomic_load(&self->write_failed) && recording_destination->format_context->interrupt_callback.callback ? 0 : av_write_frame(recording_destination->format_context, av_packet);
++                gsr_network_operation_end();
+                 if(ret >= 0)
+                     gsr_av_format_context_mark_packet_written(recording_destination->format_context);
+                 if(ret < 0) {
++                    atomic_store(&self->write_failed, 1);
+                     char error_buffer[AV_ERROR_MAX_STRING_SIZE];
+                     if(av_strerror(ret, error_buffer, sizeof(error_buffer)) < 0)
+                         snprintf(error_buffer, sizeof(error_buffer), "Unknown error");
+diff --git a/src/ffmpeg_utils.c b/src/ffmpeg_utils.c
+index 9317ee8..f6f5ccf 100644
+--- a/src/ffmpeg_utils.c
++++ b/src/ffmpeg_utils.c
+@@ -2,6 +2,8 @@
+ #include "../include/log.h"
+ 
+ #include <string.h>
++#include <stdatomic.h>
++#include <libavutil/time.h>
+ #include <libavutil/error.h>
+ #include <libavutil/opt.h>
+ #include <libavformat/avformat.h>
+@@ -15,6 +17,28 @@ const char* gsr_av_error_to_string(int err) {
+     return av_error_buffer;
+ }
+ 
++#define GSR_NETWORK_TIMEOUT_US (10 * 1000 * 1000)
++
++static _Atomic int64_t network_operation_start = 0;
++
++static int network_interrupt(void *opaque) {
++    (void)opaque;
++    const int64_t start = atomic_load(&network_operation_start);
++    return start != 0 && av_gettime_relative() - start > GSR_NETWORK_TIMEOUT_US;
++}
++
++AVIOInterruptCB gsr_network_interrupt_callback(void) {
++    return (AVIOInterruptCB) { .callback = network_interrupt, .opaque = NULL };
++}
++
++void gsr_network_operation_begin(void) {
++    atomic_store(&network_operation_start, av_gettime_relative());
++}
++
++void gsr_network_operation_end(void) {
++    atomic_store(&network_operation_start, 0);
++}
++
+ void gsr_av_format_context_mark_packet_written(AVFormatContext *av_format_context) {
+     av_format_context->opaque = (void*)1;
+ }
+@@ -37,7 +61,10 @@ int gsr_av_format_context_write_trailer(AVFormatContext *av_format_context) {
+         return 0;
+     }
+ 
+-    return av_write_trailer(av_format_context);
++    gsr_network_operation_begin();
++    const int ret = av_write_trailer(av_format_context);
++    gsr_network_operation_end();
++    return ret;
+ }
+ 
+ AVFrame* gsr_hw_frame_alloc(AVBufferRef *hw_frames_ctx) {
 diff --git a/src/recorder/audio_capture.c b/src/recorder/audio_capture.c
-index 378d593..b2fdedd 100644
+index 378d593..21f10a5 100644
 --- a/src/recorder/audio_capture.c
 +++ b/src/recorder/audio_capture.c
 @@ -124,8 +124,17 @@ int gsr_audio_init_filter_graph(AVCodecContext *audio_codec_context, AVFilterGra
@@ -85,6 +403,106 @@ index 378d593..b2fdedd 100644
      if (err < 0) {
          av_log(NULL, AV_LOG_ERROR, "Error connecting filters\n");
          goto fail;
+@@ -152,6 +161,44 @@ fail:
+     return err;
+ }
+ 
++static float clamp_sample(float value, float min, float max) {
++    return value < min ? min : value > max ? max : value;
++}
++
++/* The volume changes gradually during the frame, or it would click */
++#define APPLY_GAIN(type, min, max) \
++    for(int channel = 0; channel < (planar ? num_channels : 1); ++channel) { \
++        type *samples = (type*)frame->extended_data[channel]; \
++        for(int i = 0; i < frame->nb_samples; ++i) { \
++            const float gain = from + (to - from) * (float)(i + 1) / (float)frame->nb_samples; \
++            for(int j = 0; j < (planar ? 1 : num_channels); ++j, ++samples) \
++                *samples = (type)clamp_sample((float)*samples * gain, min, max); \
++        } \
++    }
++
++static void audio_device_apply_volume(gsr_audio_device_capture *device) {
++    const float from = device->gain;
++    const float to = (float)atomic_load(&device->volume) / 100.0f;
++    device->gain = to;
++    if(from == 1.0f && to == 1.0f)
++        return;
++
++    AVFrame *frame = device->frame;
++    const enum AVSampleFormat format = frame->format;
++    const bool planar = av_sample_fmt_is_planar(format);
++#if LIBAVCODEC_VERSION_MAJOR < 60
++    const int num_channels = av_get_channel_layout_nb_channels(frame->channel_layout);
++#else
++    const int num_channels = frame->ch_layout.nb_channels;
++#endif
++    switch(av_get_packed_sample_fmt(format)) {
++        case AV_SAMPLE_FMT_FLT: APPLY_GAIN(float, -1.0f, 1.0f) break;
++        case AV_SAMPLE_FMT_S16: APPLY_GAIN(int16_t, -32768.0f, 32767.0f) break;
++        case AV_SAMPLE_FMT_S32: APPLY_GAIN(int32_t, -2147483648.0f, 2147483520.0f) break; /* The largest float below 2^31 */
++        default: break;
++    }
++}
++
+ static void audio_device_send_frame(gsr_audio_capture *self, gsr_audio_track *track, gsr_audio_device_capture *device) {
+     if(track->graph) {
+         // TODO: av_buffersrc_add_frame
+@@ -182,6 +229,8 @@ static bool audio_device_send_resampled_frames(gsr_audio_capture *self, gsr_audi
+         if(!gsr_audio_resampler_read_frame(resampler, device->frame))
+             return false;
+ 
++        audio_device_apply_volume(device);
++
+         pthread_mutex_lock(&self->filter_mutex);
+         audio_device_send_frame(self, track, device);
+         pthread_mutex_unlock(&self->filter_mutex);
+@@ -429,6 +478,22 @@ void gsr_audio_capture_join_threads(gsr_audio_capture *self) {
+     }
+ }
+ 
++static void audio_device_init_volume(gsr_audio_device_capture *self, int volume) {
++    atomic_init(&self->volume, volume);
++    self->gain = (float)volume / 100.0f;
++}
++
++void gsr_audio_capture_set_volumes(gsr_audio_capture *self, const int *volumes, size_t num_volumes) {
++    size_t input_index = 0;
++    for(size_t i = 0; i < self->num_tracks; ++i) {
++        gsr_audio_track *track = &self->tracks[i];
++        for(size_t j = 0; j < track->num_audio_devices && input_index + j < num_volumes; ++j) {
++            atomic_store(&track->audio_devices[j].volume, volumes[input_index + j]);
++        }
++        input_index += track->num_audio_inputs;
++    }
++}
++
+ void gsr_audio_capture_flush(gsr_audio_capture *self) {
+     AVFrame *aframe = av_frame_alloc();
+ 
+@@ -476,11 +541,13 @@ int gsr_audio_track_init_device_inputs(gsr_audio_track *self, const gsr_merged_a
+     const int alloc_result = audio_track_alloc_devices(self, merged_audio_inputs->num_items);
+     if(alloc_result != GSR_ERROR_OK)
+         return alloc_result;
++    self->num_audio_inputs = merged_audio_inputs->num_items;
+ 
+     for(size_t i = 0; i < merged_audio_inputs->num_items; ++i) {
+         const gsr_audio_input *audio_input = &merged_audio_inputs->items[i];
+         gsr_audio_device_capture *device = &self->audio_devices[i];
+         device->audio_input = *audio_input;
++        audio_device_init_volume(device, audio_input->volume);
+         device->src_filter_ctx = use_amix ? src_filter_ctx[i] : NULL;
+ 
+         if(audio_input->name[0] == '\0') {
+@@ -513,6 +580,8 @@ int gsr_audio_track_init_application_input(gsr_audio_track *self, const gsr_merg
+         return alloc_result;
+ 
+     gsr_audio_device_capture *device = &self->audio_devices[0];
++    audio_device_init_volume(device, merged_audio_inputs->num_items > 0 ? merged_audio_inputs->items[0].volume : 100);
++    self->num_audio_inputs = merged_audio_inputs->num_items;
+     device->frame = create_audio_frame(audio_codec_context);
+     if(!device->frame)
+         return GSR_ERROR_GENERIC;
 diff --git a/src/recorder/audio_codec.c b/src/recorder/audio_codec.c
 index 8b870b8..5e0b0aa 100644
 --- a/src/recorder/audio_codec.c
@@ -189,6 +607,37 @@ index 8b870b8..5e0b0aa 100644
      }
      assert(false);
      return 1024;
+diff --git a/src/recorder/audio_input.c b/src/recorder/audio_input.c
+index bbfb9bd..0118a47 100644
+--- a/src/recorder/audio_input.c
++++ b/src/recorder/audio_input.c
+@@ -63,6 +63,10 @@ static bool parse_audio_input_callback(const char *sub, size_t size, void *userd
+         snprintf(parse_userdata->merged_audio_inputs->track_name, sizeof(parse_userdata->merged_audio_inputs->track_name), "%s", audio_input.name + 5);
+         parse_userdata->merged_audio_inputs->has_custom_name = true;
+         return true;
++    } else if(gsr_string_starts_with(audio_input.name, name_size, "volume:")) {
++        const int volume = atoi(audio_input.name + 7);
++        parse_userdata->merged_audio_inputs->volume = volume < 0 ? 0 : volume > GSR_AUDIO_MAX_VOLUME ? GSR_AUDIO_MAX_VOLUME : volume;
++        return true;
+     } else if(gsr_string_starts_with(audio_input.name, name_size, "app:")) {
+         memmove(audio_input.name, audio_input.name + 4, name_size - 4 + 1);
+         audio_input.type = GSR_AUDIO_INPUT_TYPE_APPLICATION;
+@@ -78,6 +82,7 @@ static bool parse_audio_input_callback(const char *sub, size_t size, void *userd
+         audio_input.type = GSR_AUDIO_INPUT_TYPE_DEVICE;
+     }
+ 
++    audio_input.volume = parse_userdata->merged_audio_inputs->volume;
+     if(!gsr_merged_audio_inputs_add(parse_userdata->merged_audio_inputs, &audio_input)) {
+         parse_userdata->error = GSR_ERROR_GENERIC;
+         return false;
+@@ -88,6 +93,7 @@ static bool parse_audio_input_callback(const char *sub, size_t size, void *userd
+ 
+ int gsr_merged_audio_inputs_parse(gsr_merged_audio_inputs *self, const char *str) {
+     memset(self, 0, sizeof(*self));
++    self->volume = 100;
+ 
+     parse_audio_input_userdata userdata;
+     userdata.merged_audio_inputs = self;
 diff --git a/src/recorder/codec_select.c b/src/recorder/codec_select.c
 index 4e36e39..ea0f483 100644
 --- a/src/recorder/codec_select.c
@@ -248,7 +697,7 @@ index 73cecc1..0aff630 100644
  
          self->audio_streams[i].audio_track = audio_track;
 diff --git a/src/recorder/recorder.c b/src/recorder/recorder.c
-index b2422ca..6e1d337 100644
+index b2422ca..1d2f0ff 100644
 --- a/src/recorder/recorder.c
 +++ b/src/recorder/recorder.c
 @@ -334,8 +334,11 @@ static int recorder_setup_audio_track(gsr_recorder *self, const gsr_merged_audio
@@ -264,3 +713,57 @@ index b2422ca..6e1d337 100644
  
      if(!open_audio(audio_track->codec_context, self->settings.ffmpeg_audio_opts))
          return GSR_ERROR_GENERIC;
+@@ -410,16 +413,27 @@ static int recorder_setup_audio(gsr_recorder *self) {
+ 
+ static int recorder_open_output(gsr_recorder *self) {
+     if(!self->settings.is_replaying && !(self->av_format_context->oformat->flags & AVFMT_NOFILE)) {
+-        const int ret = avio_open(&self->av_format_context->pb, self->settings.filename, AVIO_FLAG_WRITE);
++        AVIOInterruptCB interrupt_callback = { .callback = NULL, .opaque = NULL };
++        if(self->settings.is_livestream) {
++            interrupt_callback = gsr_network_interrupt_callback();
++            self->av_format_context->interrupt_callback = interrupt_callback;
++        }
++        gsr_network_operation_begin();
++        const int ret = avio_open2(&self->av_format_context->pb, self->settings.filename, AVIO_FLAG_WRITE, &interrupt_callback, NULL);
++        gsr_network_operation_end();
+         if(ret < 0) {
+-            gsr_log(GSR_LOG_LEVEL_ERROR, "Could not open '%s': %s", self->settings.filename, gsr_av_error_to_string(ret));
++            /* The address holds the stream key, which must not end up in a log */
++            gsr_log(GSR_LOG_LEVEL_ERROR, "Could not open '%s': %s", self->settings.is_livestream ? "the stream" : self->settings.filename, gsr_av_error_to_string(ret));
+             return GSR_ERROR_GENERIC;
+         }
+     }
+ 
+     if(!self->settings.is_replaying) {
+         add_video_encoding_metadata(self->av_format_context, self->video_codec_context, &self->settings);
+-        if(!av_write_header(self->av_format_context, &self->settings))
++        gsr_network_operation_begin();
++        const bool header_written = av_write_header(self->av_format_context, &self->settings);
++        gsr_network_operation_end();
++        if(!header_written)
+             return GSR_ERROR_GENERIC;
+     }
+ 
+@@ -940,6 +954,11 @@ int gsr_recorder_run(gsr_recorder *self) {
+         recorder_apply_replay_recording_toggle(self);
+         recorder_poll_replay_save(self);
+         recorder_sleep_until_next_frame(self);
++        if(self->settings.is_livestream && atomic_load(&self->encoder.write_failed)) {
++            gsr_log(GSR_LOG_LEVEL_ERROR, "the connection to the stream was lost");
++            self->should_stop_error = true;
++            atomic_store(&self->running, 0);
++        }
+     }
+ 
+     gsr_recorder_stop_recording(self);
+@@ -1041,6 +1060,10 @@ void gsr_recorder_toggle_pause(gsr_recorder *self) {
+     atomic_store(&self->toggle_pause, 1);
+ }
+ 
++void gsr_recorder_set_volumes(gsr_recorder *self, const int *volumes, size_t num_volumes) {
++    gsr_audio_capture_set_volumes(&self->audio_capture, volumes, num_volumes);
++}
++
+ void gsr_recorder_set_paused(gsr_recorder *self, bool paused) {
+     atomic_store(&self->set_paused_request, paused ? GSR_SET_PAUSED_REQUEST_PAUSE : GSR_SET_PAUSED_REQUEST_UNPAUSE);
+ }

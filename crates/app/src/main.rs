@@ -7,9 +7,11 @@ mod editor;
 mod folders;
 mod format_page;
 mod gallery_page;
+mod games_page;
 mod overlay_page;
 mod record_page;
 mod replay_page;
+mod stream_page;
 mod tracks;
 mod widgets;
 
@@ -20,11 +22,13 @@ use gtk::{gio, glib};
 
 const ID: &str = "io.github.nykouu.Kinescope";
 type Page = (&'static str, &'static str, fn(&App) -> gtk::Widget);
-const PAGES: [Page; 6] = [
+const PAGES: [Page; 8] = [
     ("Record", "media-record-symbolic", record_page::build),
+    ("Stream", "kinescope-stream-symbolic", stream_page::build),
     ("Format", "kinescope-format-symbolic", format_page::build),
     ("Audio", "kinescope-audio-symbolic", audio_page::build),
     ("Instant Replay", "document-open-recent-symbolic", replay_page::build),
+    ("Games", "input-gaming-symbolic", games_page::build),
     ("Overlay", "kinescope-overlay-symbolic", overlay_page::build),
     ("Gallery", "view-grid-symbolic", gallery_page::build),
 ];
@@ -179,9 +183,17 @@ fn tell(app: &App, signal: Signal) {
         Signal::Saved { path, kind } => {
             app.saves.set(app.saves.get() + 1);
             app.refresh();
-            let toast = adw::Toast::builder().title(if kind == "replay" { "Replay saved" } else { "Recording saved" }).button_label("Open").timeout(6).build();
+            let title = match kind.as_str() {
+                "replay" => "Replay saved",
+                "screenshot" => "Screenshot saved",
+                _ => "Recording saved",
+            };
+            let toast = adw::Toast::builder().title(title).button_label("Open").timeout(6).build();
             let a = app.clone();
             toast.connect_button_clicked(move |_| {
+                if kind == "screenshot" {
+                    return gtk::FileLauncher::new(Some(&gio::File::for_path(&path))).launch(Some(&a.window), gio::Cancellable::NONE, |_| {});
+                }
                 let a2 = a.clone();
                 editor::open(&a, path.as_ref(), move || a2.refresh());
             });

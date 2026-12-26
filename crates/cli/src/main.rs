@@ -5,6 +5,7 @@ mod doctor;
 use kinescope_core::format::Preset;
 use kinescope_core::settings::{Settings, Source};
 use kinescope_core::{autostart, engine, format};
+use std::io::IsTerminal;
 use std::process::ExitCode;
 use zbus::blocking::Connection;
 
@@ -15,6 +16,11 @@ Usage: kinescope-cli <command>
   pause [on|off|toggle]        Pause the recording
   replay [on|off|toggle]       Keep the last minutes ready to save
   save [seconds]               Save the replay, or only its last seconds
+  screenshot                   Take a picture of the screen
+  mic [on|off|toggle]          Mute or unmute the microphone
+  volume <track> <percent>     Change the volume of a track, by name or number
+  stream [start|stop|toggle]   Go live, or stop
+  stream key <site>            Save the key for twitch, youtube or custom. It is asked for
   overlay                      Open or close the overlay
   status                       What is going on
 
@@ -42,6 +48,12 @@ trait Service {
     fn set_replay(&self, on: bool) -> zbus::Result<()>;
     fn save_replay(&self, seconds: u32) -> zbus::Result<String>;
     fn choose_screen(&self) -> zbus::Result<()>;
+    fn start_stream(&self) -> zbus::Result<String>;
+    fn stop_stream(&self) -> zbus::Result<()>;
+    fn set_stream_key(&self, site: &str, key: &str) -> zbus::Result<()>;
+    fn stream_elapsed(&self) -> zbus::Result<u64>;
+    fn take_screenshot(&self) -> zbus::Result<String>;
+    fn set_mic_muted(&self, muted: bool) -> zbus::Result<()>;
     fn apply_settings(&self, json: &str) -> zbus::Result<()>;
     fn elapsed(&self) -> zbus::Result<u64>;
     fn note(&self, kind: &str) -> zbus::Result<String>;
@@ -53,6 +65,8 @@ trait Service {
     fn recording(&self) -> zbus::Result<String>;
     #[zbus(property(emits_changed_signal = "false"))]
     fn replay(&self) -> zbus::Result<String>;
+    #[zbus(property(emits_changed_signal = "false"))]
+    fn stream(&self) -> zbus::Result<String>;
 }
 
 fn main() -> ExitCode {
@@ -160,12 +174,57 @@ fn run(args: &[&str]) -> Result<(), String> {
             };
             println!("Saved {}", service.save_replay(seconds).map_err(say)?);
         }
+        ["screenshot"] => println!("Saved {}", service.take_screenshot().map_err(say)?),
+        ["mic", rest @ ..] => {
+            let s = Settings::parse(&service.settings().map_err(say)?).map_err(|e| e.to_string())?;
+            let mute = match rest {
+                ["on"] => false,
+                ["off"] => true,
+                [] | ["toggle"] => !s.mic_muted,
+                _ => return Err(HELP.into()),
+            };
+            service.set_mic_muted(mute).map_err(say)?;
+            println!("The microphone is {}", if mute { "muted" } else { "on" });
+        }
+        ["volume", track, percent] => {
+            let volume = percent.trim_end_matches('%').parse::<u32>().ok().filter(|v| *v <= 200).ok_or("The volume goes from 0 to 200 percent")?;
+            let s = Settings::parse(&service.settings().map_err(say)?).map_err(|e| e.to_string())?;
+            let number = track.parse::<usize>().ok().and_then(|n| n.checked_sub(1)).filter(|n| *n < s.tracks.len());
+            let i = s.tracks.iter().position(|t| t.name.eq_ignore_ascii_case(track)).or(number).ok_or("There is no such track")?;
+            edit(&|s| s.tracks[i].volume = volume)?;
+            println!("{}: {volume} %", s.tracks[i].name);
+        }
+        ["stream", "key", site] => {
+            // Not as an argument, or it would stay in the shell's history.
+            if std::io::stdin().is_terminal() {
+                eprint!("Paste the key and press Enter: ");
+            }
+            let mut key = String::new();
+            std::io::stdin().read_line(&mut key).map_err(|e| e.to_string())?;
+            service.set_stream_key(site, key.trim()).map_err(say)?;
+            println!("{}", if key.trim().is_empty() { "The key is removed" } else { "The key is saved" });
+        }
+        ["stream", rest @ ..] => {
+            let start = match rest {
+                ["start"] => true,
+                ["stop"] => false,
+                [] | ["toggle"] => !on(service.stream().map_err(say)?),
+                _ => return Err(HELP.into()),
+            };
+            if start {
+                println!("Live on {}", service.start_stream().map_err(say)?);
+            } else {
+                service.stop_stream().map_err(say)?;
+                println!("The stream has ended");
+            }
+        }
         ["status"] => {
+            let time = |state: &str, t: u64| if state == "off" { String::new() } else { format!(", {}:{:02}:{:02}", t / 3600, t / 60 % 60, t % 60) };
             let state = service.recording().map_err(say)?;
-            let t = service.elapsed().map_err(say)?;
-            let time = if state == "off" { String::new() } else { format!(", {}:{:02}:{:02}", t / 3600, t / 60 % 60, t % 60) };
-            println!("Recording: {state}{time}");
+            println!("Recording: {state}{}", time(&state, service.elapsed().map_err(say)?));
             println!("Instant Replay: {}", service.replay().map_err(say)?);
+            let state = service.stream().map_err(say)?;
+            println!("Stream: {state}{}", time(&state, service.stream_elapsed().map_err(say)?));
         }
         ["format"] => {
             let s = Settings::parse(&service.settings().map_err(say)?).map_err(|e| e.to_string())?;

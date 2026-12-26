@@ -3,6 +3,7 @@
   <gresource prefix="/io/github/nykouu/Kinescope/icons/scalable/actions">
     <file>kinescope-format-symbolic.svg</file>
     <file>kinescope-overlay-symbolic.svg</file>
+    <file>kinescope-stream-symbolic.svg</file>
     <file>kinescope-audio-symbolic.svg</file>
   </gresource>
 </gresources>

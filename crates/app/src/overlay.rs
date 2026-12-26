@@ -19,6 +19,9 @@ fn main() -> glib::ExitCode {
     app.connect_startup(|_| {
         // Dark on every desktop, as it lies on top of games and videos.
         adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceDark);
+        gtk::gio::resources_register_include!("kinescope.gresource").expect("built in");
+        let display = gdk::Display::default().expect("a display");
+        gtk::IconTheme::for_display(&display).add_resource_path("/io/github/nykouu/Kinescope/icons");
         let css = gtk::CssProvider::new();
         css.load_from_string(include_str!("overlay.css"));
         gtk::style_context_add_provider_for_display(&gdk::Display::default().expect("a display"), &css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
@@ -235,6 +238,8 @@ impl View {
             tiles.append(&tile.button);
         }
         column.append(&tiles);
+        let (more, show_more) = self.more();
+        column.append(&more);
 
         let list = gtk::ListBox::builder().css_classes(["boxed-list"]).selection_mode(gtk::SelectionMode::None).build();
         let replay = adw::ActionRow::builder().title("Instant Replay").build();
@@ -268,6 +273,7 @@ impl View {
         let time = record.note.clone();
         self.watch(
             move |c| {
+                show_more(c);
                 let (rec, rep, s) = (c.property("Recording"), c.property("Replay"), settings(c));
                 let keys: serde_json::Value = serde_json::from_str(&c.property("Shortcuts")).unwrap_or_default();
                 let key = |id: &str| keys[id].as_str().unwrap_or_default().to_owned();
@@ -292,7 +298,11 @@ impl View {
                 pause.set(false, going, &key("pause"));
                 save.title.set_label("Save Replay");
                 let on = rep == "on";
-                save.note.set_label(&if on { format!("Last {} ready", length(s.replay.seconds)) } else { "Instant Replay is off".into() });
+                save.note.set_label(&match rep.as_str() {
+                    "on" => format!("Last {} ready", length(s.replay.seconds)),
+                    "off" | "" => "Instant Replay is off".into(),
+                    _ => "Instant Replay is waiting".to_owned(),
+                });
                 save.set(false, on, &key("save"));
                 updating.set(true);
                 switch.set_active(rep != "off");
@@ -303,6 +313,69 @@ impl View {
             move |t| time.set_label(&clock(t)),
         );
         column.upcast()
+    }
+
+    /// Things that need no explanation. The function shows how they are.
+    fn more(&self) -> (gtk::Box, impl Fn(&Client) + Clone + 'static) {
+        let line = gtk::Box::builder().spacing(12).homogeneous(true).build();
+        let button = |icon: &str, f: fn(&View)| {
+            let content = adw::ButtonContent::builder().icon_name(icon).build();
+            let b = gtk::Button::builder().child(&content).css_classes(["k-more"]).build();
+            let v = self.clone();
+            b.connect_clicked(move |_| f(&v));
+            line.append(&b);
+            (b, content)
+        };
+        let (_, shot) = button("camera-photo-symbolic", View::shoot);
+        let (mic, mic_text) = button("audio-input-microphone-symbolic", View::mute);
+        let (live, live_text) = button("kinescope-stream-symbolic", View::stream);
+        shot.set_label("Screenshot");
+        let show = move |c: &Client| {
+            let muted = settings(c).mic_muted;
+            mic_text.set_label(if muted { "Microphone Muted" } else { "Mute Microphone" });
+            mic_text.set_icon_name(if muted { "microphone-disabled-symbolic" } else { "audio-input-microphone-symbolic" });
+            let state = c.property("Stream");
+            live_text.set_label(match state.as_str() {
+                "" | "off" => "Go Live",
+                "starting" => "Connecting",
+                "on" => "End Stream",
+                _ => "Reconnecting",
+            });
+            for (b, on) in [(&mic, muted), (&live, !matches!(state.as_str(), "" | "off"))] {
+                if on {
+                    b.add_css_class("k-active")
+                } else {
+                    b.remove_css_class("k-active")
+                }
+            }
+        };
+        (line, show)
+    }
+
+    fn shoot(&self) {
+        self.hide();
+        self.run(|c| async move {
+            // Until it is really gone from the screen
+            glib::timeout_future(Duration::from_millis(250)).await;
+            c.take_screenshot().await
+        });
+    }
+
+    fn mute(&self) {
+        let mute = !settings(&self.client).mic_muted;
+        self.run(move |c| async move { c.set_mic_muted(mute).await });
+    }
+
+    fn stream(&self) {
+        if self.client.property("Stream") == "off" {
+            // The desktop may ask for a screen, and this would be in front.
+            if self.style == Overlay::Panel {
+                self.hide();
+            }
+            self.run(|c| async move { c.start_stream().await });
+        } else {
+            self.run(|c| async move { c.stop_stream().await });
+        }
     }
 
     fn strip(&self) -> gtk::Widget {
@@ -319,6 +392,11 @@ impl View {
         let record = button("Record", View::record);
         let pause = button("Pause", View::pause);
         let save = button("Save Replay", |v| v.save(0));
+        let live = gtk::Label::builder().label("LIVE").css_classes(["caption-heading", "k-live"]).valign(gtk::Align::Center).build();
+        bar.prepend(&live);
+        let mic = self.icon_button("audio-input-microphone-symbolic", "Mute Microphone", View::mute);
+        bar.append(&mic);
+        bar.append(&self.icon_button("camera-photo-symbolic", "Screenshot", View::shoot));
         bar.append(&self.message);
         bar.append(&self.icon_button("emblem-system-symbolic", "All Settings", View::open_window));
         bar.append(&self.icon_button("window-close-symbolic", "Close", View::hide));
@@ -337,6 +415,10 @@ impl View {
                 pause.set_visible(going);
                 pause.set_label(if rec == "paused" { "Resume" } else { "Pause" });
                 save.set_sensitive(c.property("Replay") == "on");
+                live.set_visible(c.property("Stream") == "on");
+                let muted = settings(c).mic_muted;
+                mic.set_icon_name(if muted { "microphone-disabled-symbolic" } else { "audio-input-microphone-symbolic" });
+                mic.set_tooltip_text(Some(if muted { "Unmute Microphone" } else { "Mute Microphone" }));
             },
             move |s| t.set_label(&clock(s)),
         );

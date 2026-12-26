@@ -4,8 +4,8 @@ Record the screen and save replays. Built on
 [GPU Screen Recorder](https://git.dec05eba.com/gpu-screen-recorder/about/), with
 a GTK 4 and libadwaita interface.
 
-Early version: recording, replay, the overlay, shortcuts, the gallery and trimming
-work. Still to come: streaming.
+Early version: recording, replay, streaming, screenshots, the overlay, shortcuts, the
+gallery and trimming work.
 
 ## Try it
 
@@ -52,9 +52,9 @@ it lies above full screen apps on desktops with the layer shell protocol (KDE Pl
 Hyprland, Sway and others). Elsewhere, such as on GNOME, it is an ordinary window.
 
 Shortcuts are set up through the desktop's portal. The suggestions are Alt+Z for the
-overlay, Alt+F9 to record, Alt+F8 to pause and Alt+F10 to save the replay. They are off
-until switched on, on the Overlay page. On desktops without that portal, bind these
-commands in their own settings: `kinescope-cli overlay`, `record`, `pause` and `save`.
+overlay, Alt+F9 to record, Alt+F8 to pause, Alt+F10 to save the replay, Alt+F7 for a
+screenshot and Alt+F6 to mute the microphone. They are off until switched on, on the Overlay page. On desktops without that portal, bind these
+commands in their own settings: `kinescope-cli overlay`, `record`, `pause`, `save`, `screenshot` and `mic`.
 
 `kinescope-cli login on` starts the service at login, so replay is always there.
 
@@ -69,6 +69,24 @@ The trim editor saves the chosen part as a new clip and never changes the origin
 *Fast* copies the picture as it is, so it can only start at a key frame, usually up to two
 seconds earlier. *Exact* encodes it again, on an NVIDIA card if there is one. Audio tracks
 can be left out, put in another order, renamed, or mixed into one.
+
+## Streaming
+
+Goes to Twitch, YouTube or a server of your own over RTMP, next to recording and replay.
+The stream key is kept in `~/.config/kinescope/stream-keys.json`, which only you can
+read. It is never shown again, and is not among the arguments of a running process. A
+lost connection is tried again. After sleep, a stream stays off.
+
+```bash
+kinescope-cli stream key twitch   # asks for the key
+kinescope-cli stream              # go live, and the same again to stop
+```
+
+## Games
+
+Instant Replay can run only while a game does. Single games can have their own replay
+length, quality and frame rate, or no replay at all. When a game ends, about half a
+minute is left to save its last moments.
 
 ## Sleep
 

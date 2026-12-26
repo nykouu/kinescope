@@ -70,10 +70,7 @@ fn steam_name(steam: &Path, id: u64) -> Option<String> {
         let mut lists = fs::read_dir(steam.join("userdata")).ok()?.flatten().map(|d| d.path().join("config/shortcuts.vdf"));
         return lists.find_map(|f| shortcut_name(&fs::read(f).ok()?, (id >> 32) as u32));
     }
-    let text = fs::read_to_string(steam.join("steamapps/libraryfolders.vdf")).unwrap_or_default();
-    let mut libraries = vec![steam.to_owned()];
-    libraries.extend(values(&text, "path").map(PathBuf::from));
-    libraries.iter().find_map(|l| values(&fs::read_to_string(l.join(format!("steamapps/appmanifest_{id}.acf"))).ok()?, "name").next())
+    libraries(steam).iter().find_map(|l| values(&fs::read_to_string(l.join(format!("steamapps/appmanifest_{id}.acf"))).ok()?, "name").next())
 }
 
 /// The values of all lines like: "key"  "value"
@@ -92,6 +89,27 @@ fn shortcut_name(list: &[u8], id: u32) -> Option<String> {
     let rest = &list[find(list, &number)?..];
     let name = &rest[find(rest, b"\x01appname\0")?..];
     Some(String::from_utf8_lossy(name.split(|b| *b == 0).next()?).into_owned()).filter(|n| !n.is_empty())
+}
+
+/// The names of all games that Steam has installed.
+pub fn installed() -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for library in steam_folders().iter().flat_map(|s| libraries(s)) {
+        for f in fs::read_dir(library.join("steamapps")).into_iter().flatten().flatten().map(|f| f.path()) {
+            let app = f.file_name().unwrap_or_default().to_string_lossy().starts_with("appmanifest_");
+            let name = app.then(|| values(&fs::read_to_string(&f).ok()?, "name").next()).flatten();
+            // Tools that come with Steam
+            names.extend(name.filter(|n| !["Proton", "Steam Linux Runtime", "Steamworks Common"].iter().any(|t| n.starts_with(t))));
+        }
+    }
+    names.sort_by_key(|n| n.to_lowercase());
+    names.dedup();
+    names
+}
+
+fn libraries(steam: &Path) -> Vec<PathBuf> {
+    let text = fs::read_to_string(steam.join("steamapps/libraryfolders.vdf")).unwrap_or_default();
+    std::iter::once(steam.to_owned()).chain(values(&text, "path").map(PathBuf::from)).collect()
 }
 
 /// The folder for a game's clips. The name works on Windows drives too.

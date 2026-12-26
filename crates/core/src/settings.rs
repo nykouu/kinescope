@@ -1,6 +1,7 @@
 //! Everything a person can set. Kept as JSON in ~/.config/kinescope/settings.json.
 
 use crate::format::Format;
+use crate::stream::Stream;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::{env, fs, io};
@@ -60,6 +61,25 @@ pub struct Track {
     pub sources: Vec<String>,
     #[serde(default = "yes")]
     pub on: bool,
+    /// In percent
+    #[serde(default = "full")]
+    pub volume: u32,
+}
+
+impl Track {
+    pub fn new(name: &str, source: &str) -> Self {
+        Track { name: name.into(), sources: vec![source.into()], on: true, volume: 100 }
+    }
+
+    /// Whether it records what somebody says, rather than what is heard.
+    pub fn is_microphone(&self) -> bool {
+        let input = |s: &String| s == "default_input" || s.strip_prefix("device:").is_some_and(|d| d != "default_output" && !d.ends_with(".monitor"));
+        !self.sources.is_empty() && self.sources.iter().all(input)
+    }
+}
+
+fn full() -> u32 {
+    100
 }
 
 fn yes() -> bool {
@@ -73,11 +93,13 @@ pub struct Replay {
     pub seconds: u32,
     pub storage: Storage,
     pub clear_after_saving: bool,
+    /// Only runs while a game does
+    pub only_in_games: bool,
 }
 
 impl Default for Replay {
     fn default() -> Self {
-        Replay { on: false, seconds: 120, storage: Storage::Memory, clear_after_saving: true }
+        Replay { on: false, seconds: 120, storage: Storage::Memory, clear_after_saving: true, only_in_games: false }
     }
 }
 
@@ -105,6 +127,35 @@ pub enum Overlay {
     Strip,
 }
 
+/// What is different for one game. Unset: as usual
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Game {
+    pub name: String,
+    pub replay: Option<bool>,
+    pub seconds: Option<u32>,
+    pub quality: Option<Quality>,
+    pub fps: Option<u32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Picture {
+    #[default]
+    Png,
+    Jpg,
+}
+
+impl Picture {
+    pub fn id(self) -> &'static str {
+        if self == Picture::Png {
+            "png"
+        } else {
+            "jpg"
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -118,8 +169,13 @@ pub struct Settings {
     pub tracks: Vec<Track>,
     /// Put everything in one track instead of one track each.
     pub merge_tracks: bool,
+    /// Records silence instead of all microphones
+    pub mic_muted: bool,
     pub replay: Replay,
     pub sleep: Sleep,
+    pub stream: Stream,
+    pub games: Vec<Game>,
+    pub picture: Picture,
     pub overlay: Overlay,
     /// Shortcuts that work in every app. Off until asked for, as the desktop may show a question about it.
     pub shortcuts: bool,
@@ -129,11 +185,11 @@ pub struct Settings {
     /// Unset: Recordings and Replays in the Videos folder.
     pub recordings_folder: Option<PathBuf>,
     pub replays_folder: Option<PathBuf>,
+    pub screenshots_folder: Option<PathBuf>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        let track = |name: &str, source: &str| Track { name: name.into(), sources: vec![source.into()], on: true };
         Settings {
             source: Source::default(),
             format: Format::default(),
@@ -141,16 +197,21 @@ impl Default for Settings {
             fps: 60,
             constant_rate: false,
             cursor: true,
-            tracks: vec![track("Desktop", "default_output"), track("Microphone", "default_input")],
+            tracks: vec![Track::new("Desktop", "default_output"), Track::new("Microphone", "default_input")],
             merge_tracks: false,
+            mic_muted: false,
             replay: Replay::default(),
             sleep: Sleep::default(),
+            stream: Stream::default(),
+            games: Vec::new(),
+            picture: Picture::default(),
             overlay: Overlay::default(),
             shortcuts: false,
             notifications: true,
             game_folders: true,
             recordings_folder: None,
             replays_folder: None,
+            screenshots_folder: None,
         }
     }
 }
@@ -186,6 +247,13 @@ impl Settings {
         self.format = self.format.fitted();
         self.fps = self.fps.clamp(1, 500);
         self.replay.seconds = self.replay.seconds.clamp(2, 86400);
+        self.stream.fps = self.stream.fps.clamp(1, 120);
+        self.stream.bitrate = self.stream.bitrate.clamp(500, 60000);
+        self.tracks.iter_mut().for_each(|t| t.volume = t.volume.min(200));
+        for g in &mut self.games {
+            g.seconds = g.seconds.map(|s| s.clamp(2, 86400));
+            g.fps = g.fps.map(|f| f.clamp(1, 500));
+        }
         self
     }
 
@@ -209,6 +277,41 @@ impl Settings {
 
     pub fn replays(&self) -> PathBuf {
         self.replays_folder.clone().unwrap_or_else(|| videos_dir().join("Replays"))
+    }
+
+    pub fn screenshots(&self) -> PathBuf {
+        self.screenshots_folder.clone().unwrap_or_else(|| user_dir("PICTURES", "Pictures").join("Screenshots"))
+    }
+
+    fn game(&self, name: Option<&str>) -> Option<&Game> {
+        // As folders, because a name that was picked from the gallery lacks some characters.
+        let folder = crate::games::folder(name?)?;
+        self.games.iter().find(|g| crate::games::folder(&g.name).as_ref() == Some(&folder))
+    }
+
+    /// With what is different for the game that is running.
+    pub fn for_game(mut self, name: Option<&str>) -> Self {
+        if let Some(g) = self.game(name).cloned() {
+            self.replay.seconds = g.seconds.unwrap_or(self.replay.seconds);
+            self.quality = g.quality.unwrap_or(self.quality);
+            self.fps = g.fps.unwrap_or(self.fps);
+        }
+        self
+    }
+
+    /// Why Instant Replay shouldn't run right now, even though it is switched on.
+    pub fn replay_waits(&self, game: Option<&str>) -> Option<String> {
+        match (self.game(game).and_then(|g| g.replay), game) {
+            (Some(false), Some(name)) => Some(format!("Switched off for {name}")),
+            (Some(true), _) => None,
+            (_, None) if self.replay.only_in_games => Some("Starts with the next game".into()),
+            _ => None,
+        }
+    }
+
+    /// Whether anything depends on which game is running.
+    pub fn watches_games(&self) -> bool {
+        self.replay.only_in_games || !self.games.is_empty()
     }
 }
 
@@ -243,12 +346,16 @@ pub fn runtime_dir() -> PathBuf {
 
 /// The Videos folder, which has another name in other languages.
 fn videos_dir() -> PathBuf {
-    let dirs = fs::read_to_string(xdg("XDG_CONFIG_HOME", ".config").join("user-dirs.dirs")).unwrap_or_default();
-    videos_from(&dirs, &home()).unwrap_or_else(|| home().join("Videos"))
+    user_dir("VIDEOS", "Videos")
 }
 
-fn videos_from(dirs: &str, home: &Path) -> Option<PathBuf> {
-    let value = dirs.lines().find_map(|l| l.trim().strip_prefix("XDG_VIDEOS_DIR="))?.trim().trim_matches('"');
+fn user_dir(kind: &str, fallback: &str) -> PathBuf {
+    let dirs = fs::read_to_string(xdg("XDG_CONFIG_HOME", ".config").join("user-dirs.dirs")).unwrap_or_default();
+    dir_from(&dirs, kind, &home()).unwrap_or_else(|| home().join(fallback))
+}
+
+fn dir_from(dirs: &str, kind: &str, home: &Path) -> Option<PathBuf> {
+    let value = dirs.lines().find_map(|l| l.trim().strip_prefix("XDG_")?.strip_prefix(kind)?.strip_prefix("_DIR="))?.trim().trim_matches('"');
     let path = match value.strip_prefix("$HOME") {
         Some(rest) => home.join(rest.trim_start_matches('/')),
         None => PathBuf::from(value),
@@ -260,6 +367,27 @@ fn videos_from(dirs: &str, home: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn games_change_some_things() {
+        let hades = Game { name: "Hades II".into(), seconds: Some(30), fps: Some(120), ..Default::default() };
+        let off = Game { name: "Chess".into(), replay: Some(false), ..Default::default() };
+        let mut s = Settings { games: vec![hades, off], ..Default::default() };
+        let with = |s: &Settings, g| s.clone().for_game(g);
+        assert_eq!((with(&s, Some("Hades II")).replay.seconds, with(&s, Some("Hades II")).fps), (30, 120));
+        assert_eq!(with(&s, Some("Celeste")), s);
+        assert_eq!(s.replay_waits(None), None);
+        assert_eq!(s.replay_waits(Some("Chess")).unwrap(), "Switched off for Chess");
+        s.replay.only_in_games = true;
+        assert!(s.replay_waits(None).is_some() && s.replay_waits(Some("Celeste")).is_none());
+    }
+
+    #[test]
+    fn microphones() {
+        let mic = |s: &str| Track::new("", s).is_microphone();
+        assert!(mic("default_input") && mic("device:alsa_input.usb"));
+        assert!(!mic("default_output") && !mic("device:alsa_output.pci.monitor") && !mic("app:Discord") && !mic("device:default_output"));
+    }
     use crate::format::{Audio, Container};
 
     #[test]
@@ -288,9 +416,9 @@ mod tests {
     #[test]
     fn videos_folder_follows_the_desktop() {
         let home = Path::new("/home/a");
-        assert_eq!(videos_from("XDG_VIDEOS_DIR=\"$HOME/Vídeos\"\n", home), Some("/home/a/Vídeos".into()));
-        assert_eq!(videos_from("XDG_VIDEOS_DIR=\"/data/clips\"\n", home), Some("/data/clips".into()));
-        assert_eq!(videos_from("XDG_VIDEOS_DIR=\"$HOME/\"\n", home), None);
-        assert_eq!(videos_from("", home), None);
+        assert_eq!(dir_from("XDG_VIDEOS_DIR=\"$HOME/Vídeos\"\n", "VIDEOS", home), Some("/home/a/Vídeos".into()));
+        assert_eq!(dir_from("XDG_VIDEOS_DIR=\"/data/clips\"\n", "VIDEOS", home), Some("/data/clips".into()));
+        assert_eq!(dir_from("XDG_VIDEOS_DIR=\"$HOME/\"\n", "VIDEOS", home), None);
+        assert_eq!(dir_from("", "VIDEOS", home), None);
     }
 }

@@ -20,11 +20,13 @@ type Dict<'a> = HashMap<&'a str, Value<'a>>;
 type Answer = HashMap<String, OwnedValue>;
 
 /// The name of each shortcut, what people see, and the keys to suggest. The desktop and its user have the last word.
-pub const ALL: [(&str, &str, &str); 4] = [
+pub const ALL: [(&str, &str, &str); 6] = [
     ("overlay", "Open the overlay", "ALT+z"),
     ("record", "Start or stop recording", "ALT+F9"),
     ("pause", "Pause recording", "ALT+F8"),
     ("save", "Save the replay", "ALT+F10"),
+    ("screenshot", "Take a screenshot", "ALT+F7"),
+    ("mic", "Mute or unmute the microphone", "ALT+F6"),
 ];
 
 #[zbus::proxy(
@@ -114,7 +116,7 @@ async fn listen(service: &InterfaceRef<Service>) -> Result<(), String> {
             Some(signal) = pressed.next() => {
                 if let Ok(a) = signal.args() {
                     let (service, id) = (service.clone(), a.id.to_owned());
-                    tokio::spawn(async move { service.get().await.press(&id).await });
+                    tokio::spawn(async move { service.get().await.press(&service, &id).await });
                 }
             }
             Some(signal) = changed.next() => {

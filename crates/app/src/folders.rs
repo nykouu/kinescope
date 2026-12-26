@@ -1,16 +1,21 @@
 //! Where clips are saved.
 
 use crate::app::App;
-use crate::widgets::{group, page, switch};
+use crate::widgets::{group, page, row, switch, Choice};
 use adw::prelude::*;
 use gtk::{gio, glib};
-use kinescope_core::settings::Settings;
+use kinescope_core::settings::{Picture, Settings};
 use std::path::PathBuf;
 
 pub fn dialog(app: &App) {
     let folders = group("");
     folders.add(&folder(app, "Recordings", Settings::recordings, |s, p| s.recordings_folder = p));
     folders.add(&folder(app, "Replays", Settings::replays, |s, p| s.replays_folder = p));
+    folders.add(&folder(app, "Screenshots", Settings::screenshots, |s, p| s.screenshots_folder = p));
+    let a = app.clone();
+    let picture = Choice::new(&[(Picture::Png, "PNG"), (Picture::Jpg, "JPEG")], move |v| a.change(|s| s.picture = v));
+    folders.add(&row("Screenshots As", "", &picture.widget));
+    app.watch(move |app| picture.set(app.settings().picture));
     let games = group("");
     games.add(&switch(
         app,
@@ -22,7 +27,7 @@ pub fn dialog(app: &App) {
     let bar = adw::ToolbarView::new();
     bar.add_top_bar(&adw::HeaderBar::new());
     bar.set_content(Some(&page(&[folders.upcast_ref(), games.upcast_ref()])));
-    adw::Dialog::builder().title("Folders").content_width(520).content_height(400).child(&bar).build().present(Some(&app.window));
+    adw::Dialog::builder().title("Folders").content_width(520).content_height(500).child(&bar).build().present(Some(&app.window));
 }
 
 fn folder(app: &App, title: &str, get: fn(&Settings) -> PathBuf, set: fn(&mut Settings, Option<PathBuf>)) -> adw::ActionRow {

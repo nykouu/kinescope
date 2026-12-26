@@ -53,6 +53,8 @@ pub fn size_limit(message: &str) -> Option<(u32, u32)> {
 pub enum Role {
     Recording,
     Replay,
+    Stream,
+    Screenshot,
 }
 
 impl Role {
@@ -60,6 +62,8 @@ impl Role {
         match self {
             Role::Recording => "recording",
             Role::Replay => "replay",
+            Role::Stream => "stream",
+            Role::Screenshot => "screenshot",
         }
     }
 
@@ -90,6 +94,11 @@ pub fn find() -> Option<PathBuf> {
 /// Whether this engine has the audio formats Kinescope adds.
 pub fn has_our_formats(engine: &Path) -> bool {
     ask(engine, "--help").is_some_and(|t| t.contains("pcm_s24"))
+}
+
+/// Whether this engine has what Kinescope adds for streams and volume.
+pub fn has_our_controls(engine: &Path) -> bool {
+    ask(engine, "--help").is_some_and(|t| t.contains("volume:<percent>") && t.contains("env:GSR_OUTPUT"))
 }
 
 /// Output of one of the engine's information commands. The help comes with an error code and partly on stderr.
@@ -141,6 +150,39 @@ pub fn arguments(s: &Settings, role: Role, adjust: Option<Adjust>, output: &Path
             opt("-region", format!("{width}x{height}+{x}+{y}").into());
         }
     }
+    if role == Role::Screenshot {
+        opt("-cursor", if s.cursor { "yes" } else { "no" }.into());
+        opt("-q", s.quality.id().into());
+        opt("-v", "no".into());
+        opt("-o", output.into());
+        return a;
+    }
+    if role == Role::Stream {
+        let t = &s.stream;
+        match t.height {
+            0 => {}
+            h => opt("-s", format!("{}x{h}", h * 16 / 9).into()),
+        }
+        if let (0, Some(Adjust::Shrink { width, height })) = (t.height, adjust) {
+            opt("-s", format!("{width}x{height}").into());
+        }
+        for (name, value) in [("-c", "flv"), ("-k", "h264"), ("-ac", "aac"), ("-ab", "160"), ("-bm", "cbr"), ("-fm", "cfr"), ("-keyint", "2")] {
+            opt(name, value.into());
+        }
+        opt("-q", t.bitrate.to_string().into());
+        opt("-f", t.fps.to_string().into());
+        opt("-cursor", if s.cursor { "yes" } else { "no" }.into());
+        // There is only room for one track.
+        let on: Vec<&Track> = recorded(s).collect();
+        if !on.is_empty() {
+            opt("-a", audio("", on.iter().flat_map(|t| t.sources.iter().map(|x| (x, volume(s, t))))).into());
+        }
+        opt("-v", "no".into());
+        opt("-ipc", socket.into());
+        // The real address is in the environment, as everybody can read the arguments.
+        opt("-o", "env:GSR_OUTPUT".into());
+        return a;
+    }
     let mut f = s.format;
     match adjust {
         Some(Adjust::Video(v)) => f.video = v,
@@ -155,12 +197,13 @@ pub fn arguments(s: &Settings, role: Role, adjust: Option<Adjust>, output: &Path
     opt("-f", s.fps.to_string().into());
     opt("-fm", if s.constant_rate { "cfr" } else { "vfr" }.into());
     opt("-cursor", if s.cursor { "yes" } else { "no" }.into());
-    let on: Vec<&Track> = s.tracks.iter().filter(|t| t.on && !t.sources.is_empty()).collect();
+    let on: Vec<&Track> = recorded(s).collect();
+    let sources = |t: &'_ Track| t.sources.iter().map(|x| (x.clone(), volume(s, t))).collect::<Vec<_>>();
     if s.merge_tracks && !on.is_empty() {
         let names: Vec<&str> = on.iter().map(|t| t.name.as_str()).filter(|n| !n.is_empty()).collect();
-        opt("-a", audio(&names.join(" + "), on.iter().flat_map(|t| &t.sources)).into());
+        opt("-a", audio(&names.join(" + "), on.iter().flat_map(|t| sources(t))).into());
     } else {
-        on.into_iter().for_each(|t| opt("-a", audio(&t.name, &t.sources).into()));
+        on.into_iter().for_each(|t| opt("-a", audio(&t.name, sources(t)).into()));
     }
     if role == Role::Replay {
         opt("-r", s.replay.seconds.to_string().into());
@@ -173,16 +216,52 @@ pub fn arguments(s: &Settings, role: Role, adjust: Option<Adjust>, output: &Path
     a
 }
 
+/// The tracks that are switched on, in order.
+fn recorded(s: &Settings) -> impl Iterator<Item = &Track> {
+    s.tracks.iter().filter(|t| t.on && !t.sources.is_empty())
+}
+
+fn volume(s: &Settings, t: &Track) -> u32 {
+    if s.mic_muted && t.is_microphone() {
+        0
+    } else {
+        t.volume
+    }
+}
+
+/// The volume of every source, in the order of the arguments: what a running engine takes to change them.
+pub fn volumes(s: &Settings) -> String {
+    recorded(s).flat_map(|t| t.sources.iter().map(|_| volume(s, t).to_string())).collect::<Vec<_>>().join(",")
+}
+
+/// The same with everything at full volume. If only that differs, a running engine doesn't have to start again.
+pub fn at_full_volume(mut s: Settings) -> Settings {
+    s.mic_muted = false;
+    s.tracks.iter_mut().for_each(|t| t.volume = 100);
+    s
+}
+
 /// One audio track for the engine. The name is written to the file, where players and editors can show it.
-fn audio<'a>(name: &str, sources: impl IntoIterator<Item = &'a String>) -> String {
-    // The engine takes | as the end of a name.
-    let name = (!name.is_empty()).then(|| format!("name:{}", name.replace('|', "/")));
-    name.into_iter().chain(sources.into_iter().cloned()).collect::<Vec<_>>().join("|")
+fn audio(name: &str, sources: impl IntoIterator<Item = (impl AsRef<str>, u32)>) -> String {
+    let mut parts = Vec::new();
+    if !name.is_empty() {
+        // The engine takes | as the end of a name.
+        parts.push(format!("name:{}", name.replace('|', "/")));
+    }
+    let mut last = 100;
+    for (source, volume) in sources {
+        if volume != last {
+            parts.push(format!("volume:{volume}"));
+            last = volume;
+        }
+        parts.push(source.as_ref().into());
+    }
+    parts.join("|")
 }
 
 /// Forgets which screen was chosen, so the desktop asks again.
 pub fn forget_screen() {
-    for role in [Role::Recording, Role::Replay] {
+    for role in [Role::Recording, Role::Replay, Role::Stream, Role::Screenshot] {
         let _ = fs::remove_file(role.token());
     }
 }
@@ -265,6 +344,25 @@ mod tests {
         s.tracks[1].name.clear();
         assert!(args(&s, Role::Recording).contains("-a default_output -v"));
         assert!(!args(&s, Role::Recording).contains("-r "));
+    }
+
+    #[test]
+    fn volumes_and_streams() {
+        let mut s = Settings::default();
+        s.tracks[0].volume = 50;
+        assert!(args(&s, Role::Recording).contains("-a name:Desktop|volume:50|default_output -a name:Microphone|default_input"));
+        s.mic_muted = true;
+        assert_eq!(volumes(&s), "50,0");
+        s.merge_tracks = true;
+        s.tracks.swap(0, 1);
+        assert!(args(&s, Role::Recording).contains("|volume:0|default_input|volume:50|default_output"));
+        assert_eq!(volumes(&s), "0,50");
+        assert_eq!(volumes(&at_full_volume(s.clone())), "100,100");
+        let a = args(&s, Role::Stream);
+        assert!(
+            a.contains("-s 1920x1080 -c flv -k h264") && a.contains("-a volume:0|default_input|volume:50|default_output") && a.ends_with("-o env:GSR_OUTPUT")
+        );
+        assert!(args(&s, Role::Screenshot).contains("screen-screenshot -cursor yes"));
     }
 
     #[test]

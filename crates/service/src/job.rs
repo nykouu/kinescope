@@ -2,7 +2,7 @@
 
 use kinescope_core::engine::{self, Adjust, Role};
 use kinescope_core::settings::{runtime_dir, Settings};
-use kinescope_core::{clips, control, games, names};
+use kinescope_core::{clips, control, games, names, stream};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -32,6 +32,10 @@ pub enum Order {
     Save(u32, Reply<String>),
     /// Uses new settings now, if it is running.
     Restart,
+    /// Uses new volumes, without starting again.
+    Volume,
+    /// Keeps it from running for now, and says why. None: it may run.
+    Hold(Option<String>),
     /// Only passes on a problem that has nothing to do with this engine.
     Tell(String),
     /// The settings or the screen changed, so what didn't fit before may fit now.
@@ -91,15 +95,17 @@ pub struct Job {
 }
 
 impl Job {
-    pub fn new(role: Role, settings: Arc<Mutex<Settings>>, events: mpsc::UnboundedSender<Event>) -> Self {
+    pub fn new(role: Role, settings: Arc<Mutex<Settings>>, game: Arc<Mutex<Option<String>>>, events: mpsc::UnboundedSender<Event>) -> Self {
         let (orders, rx) = mpsc::unbounded_channel();
         let (status, status_rx) = watch::channel(Status { state: State::Off, before: Duration::ZERO, since: None, note: String::new() });
         let (started_tx, started_rx) = mpsc::unbounded_channel();
         let worker = Worker {
             role,
             settings,
+            game,
             events,
             status,
+            held: None,
             running: None,
             wanted: false,
             asleep: false,
@@ -146,6 +152,10 @@ struct Running {
 struct Worker {
     role: Role,
     settings: Arc<Mutex<Settings>>,
+    /// The game that is running, as far as anybody asked for it
+    game: Arc<Mutex<Option<String>>>,
+    /// Why it has to wait
+    held: Option<String>,
     events: mpsc::UnboundedSender<Event>,
     status: watch::Sender<Status>,
     running: Option<Running>,
@@ -187,7 +197,7 @@ impl Worker {
                 code = exited(&mut self.running) => self.has_exited(code),
                 _ = async { tokio::time::sleep_until(retry.expect("only polled when set")).await }, if retry.is_some() => {
                     self.retry_at = None;
-                    if self.wanted && !self.asleep && self.running.is_none() { self.launch() }
+                    if self.wanted && !self.asleep && self.held.is_none() && self.running.is_none() { self.launch() }
                 }
             }
         }
@@ -200,6 +210,13 @@ impl Worker {
             Order::Start(reply) => {
                 if let Some(r) = self.running.as_ref().filter(|r| r.since.is_some()) {
                     let _ = reply.send(Ok(r.output.display().to_string()));
+                    return;
+                }
+                if let Some(why) = self.held.clone() {
+                    self.wanted = true;
+                    self.show(State::Waiting);
+                    self.status.send_modify(|s| s.note = why);
+                    let _ = reply.send(Ok(String::new()));
                     return;
                 }
                 self.waiting.push(reply);
@@ -234,6 +251,44 @@ impl Worker {
             }
             Order::Tell(why) => self.problem(why),
             Order::Reconsider => self.fit_as_chosen(),
+            Order::Volume => {
+                if self.running.as_ref().is_some_and(|r| r.since.is_some()) {
+                    let volumes = engine::volumes(&self.settings.lock().unwrap());
+                    if let Err(e) = self.call("set-volumes", json!(volumes), Duration::from_secs(5)).await {
+                        eprintln!("{}: the volume stays as it is: {e}", self.role.id());
+                        // An engine without this can only start again, which would cut a recording in two.
+                        if self.role == Role::Recording {
+                            self.problem("The volume changes with the next recording. A new engine can do it right away: engine/build.sh builds it".into());
+                        } else {
+                            let _ = self.finish().await;
+                            self.launch();
+                        }
+                    }
+                }
+            }
+            Order::Hold(why) => {
+                if self.held == why {
+                    return;
+                }
+                self.held = why.clone();
+                match why {
+                    Some(why) if self.wanted => {
+                        self.retry_at = None;
+                        self.refuse_waiting(&why);
+                        let _ = self.finish().await;
+                        self.show(State::Waiting);
+                        self.status.send_modify(|s| s.note = why);
+                    }
+                    None if self.wanted => {
+                        self.status.send_modify(|s| s.note.clear());
+                        self.attempt = 0;
+                        if !self.asleep {
+                            self.launch();
+                        }
+                    }
+                    _ => {}
+                }
+            }
             Order::Restart => {
                 self.fit_as_chosen();
                 if self.running.is_some() {
@@ -248,6 +303,15 @@ impl Worker {
             Order::Sleep(done) => {
                 self.asleep = true;
                 self.retry_at = None;
+                if self.wanted && self.role == Role::Stream {
+                    // Nobody expects to be on air again after waking.
+                    self.refuse_waiting("The computer went to sleep");
+                    let _ = self.finish().await;
+                    self.wanted = false;
+                    self.set_clock(Duration::ZERO, false);
+                    self.show(State::Off);
+                    self.problem("The stream ended because the computer went to sleep".into());
+                }
                 if self.wanted {
                     self.before_sleep().await;
                     self.show(State::Waiting);
@@ -259,7 +323,9 @@ impl Worker {
                 if !self.wanted {
                     return;
                 }
-                if self.settings.lock().unwrap().sleep.resume {
+                if self.held.is_some() {
+                    self.show(State::Waiting);
+                } else if self.settings.lock().unwrap().sleep.resume {
                     self.attempt = 0;
                     self.retry_later();
                 } else {
@@ -311,9 +377,20 @@ impl Worker {
     }
 
     fn spawn(&self) -> Result<Running, String> {
-        let mut settings = self.settings.lock().unwrap().clone();
+        let game = self.game.lock().unwrap().clone();
+        let mut settings = self.settings.lock().unwrap().clone().for_game(game.as_deref());
         let program = engine::find().ok_or("The recording engine is missing. engine/build.sh builds it")?;
-        if settings.format.audio.needs_our_engine() && !engine::has_our_formats(&program) {
+        if !engine::has_our_controls(&program) {
+            if self.role == Role::Stream {
+                return Err("Streaming needs the newest version of Kinescope's own engine. engine/build.sh builds it".into());
+            }
+            // It would take a volume for a device. Muted has to stay muted, though.
+            let muted = settings.mic_muted;
+            settings.tracks.iter_mut().for_each(|t| t.on = t.on && !(muted && t.is_microphone()));
+            settings = engine::at_full_volume(settings);
+        }
+        let address = if self.role == Role::Stream { settings.stream.address()? } else { String::new() };
+        if self.role != Role::Stream && settings.format.audio.needs_our_engine() && !engine::has_our_formats(&program) {
             return Err(format!(
                 "{} can't record {} audio. Kinescope's own engine can: engine/build.sh builds it",
                 program.display(),
@@ -325,10 +402,13 @@ impl Worker {
             settings.tracks.iter_mut().for_each(|t| t.name.clear());
         }
         let folder = if self.role == Role::Recording { settings.recordings() } else { settings.replays() };
-        std::fs::create_dir_all(&folder).map_err(|e| format!("Could not create {}: {e}", folder.display()))?;
+        if self.role != Role::Stream {
+            std::fs::create_dir_all(&folder).map_err(|e| format!("Could not create {}: {e}", folder.display()))?;
+        }
         let output = match self.role {
             Role::Recording => names::recording(&folder, chrono::Local::now(), settings.format.container.id()),
-            Role::Replay => folder,
+            Role::Stream => settings.stream.site.label().into(),
+            _ => folder,
         };
         let run = runtime_dir();
         std::fs::create_dir_all(&run).map_err(|e| format!("Could not create {}: {e}", run.display()))?;
@@ -339,6 +419,7 @@ impl Worker {
         let _ = std::fs::remove_file(&socket);
         let mut child = Command::new(&program)
             .args(engine::arguments(&settings, self.role, self.adjust(), &output, &socket))
+            .env("GSR_OUTPUT", address)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
@@ -347,9 +428,10 @@ impl Worker {
             .map_err(|e| format!("Could not start {}: {e}", program.display()))?;
         let errors = Arc::new(Mutex::new(Vec::new()));
         let mut lines = BufReader::new(child.stderr.take().expect("piped above")).lines();
-        let (keep, role) = (errors.clone(), self.role.id());
+        let (keep, role, site) = (errors.clone(), self.role.id(), settings.stream.site);
         tokio::spawn(async move {
             while let Ok(Some(line)) = lines.next_line().await {
+                let line = if role == "stream" { stream::without_key(&line, site) } else { line };
                 eprintln!("{role}: {line}");
                 if let Some(e) = line.strip_prefix("gsr error: ") {
                     let mut keep = keep.lock().unwrap();
@@ -410,7 +492,8 @@ impl Worker {
             return self.give_up(why);
         }
         if ran.is_some() {
-            self.problem(format!("Recording was interrupted and is starting again: {why}"));
+            let what = if self.role == Role::Stream { "The stream" } else { "Recording" };
+            self.problem(format!("{what} was interrupted and is starting again: {why}"));
         }
         self.retry_later();
     }
@@ -442,7 +525,9 @@ impl Worker {
     fn fit_as_chosen(&mut self) {
         self.options.clear();
         self.chosen = 0;
-        self.status.send_modify(|s| s.note.clear());
+        if self.held.is_none() {
+            self.status.send_modify(|s| s.note.clear());
+        }
     }
 
     fn retry_later(&mut self) {
@@ -483,7 +568,7 @@ impl Worker {
             let _ = r.child.kill().await;
         }
         let _ = std::fs::remove_file(&r.socket);
-        if self.role == Role::Replay || !had_started {
+        if self.role != Role::Recording || !had_started {
             return Ok(String::new());
         }
         let path = r.output.display().to_string();
@@ -516,7 +601,10 @@ impl Worker {
 
     async fn save(&mut self, seconds: u32) -> Result<String, String> {
         if self.running.as_ref().is_none_or(|r| r.since.is_none()) {
-            return Err("Instant Replay is not running".into());
+            return Err(match &self.held {
+                Some(why) if self.wanted => format!("Instant Replay is not running: {why}"),
+                _ => "Instant Replay is not running".into(),
+            });
         }
         let data = if seconds == 0 { Value::Null } else { json!({ "seconds": seconds }) };
         let path = self.call("save-replay", data, STOP_PATIENCE).await?.ok_or("The engine did not say where the replay is")?;

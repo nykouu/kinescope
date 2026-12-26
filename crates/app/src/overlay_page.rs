@@ -4,11 +4,13 @@ use adw::prelude::*;
 use kinescope_core::autostart;
 use kinescope_core::settings::Overlay;
 
-const SHORTCUTS: [(&str, &str, &str); 4] = [
+const SHORTCUTS: [(&str, &str, &str); 6] = [
     ("overlay", "Open the Overlay", "overlay"),
     ("record", "Start or Stop Recording", "record"),
     ("pause", "Pause Recording", "pause"),
     ("save", "Save the Replay", "save"),
+    ("screenshot", "Take a Screenshot", "screenshot"),
+    ("mic", "Mute the Microphone", "mic"),
 ];
 
 pub fn build(app: &App) -> gtk::Widget {

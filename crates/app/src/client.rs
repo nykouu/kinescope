@@ -74,6 +74,34 @@ impl Client {
         self.call("SaveReplay", Some((seconds,).to_variant())).await.map(drop)
     }
 
+    pub async fn start_stream(&self) -> Result<(), String> {
+        self.call("StartStream", None).await.map(drop)
+    }
+
+    pub async fn stop_stream(&self) -> Result<(), String> {
+        self.call("StopStream", None).await.map(drop)
+    }
+
+    pub async fn set_stream_key(&self, site: &str, key: &str) -> Result<(), String> {
+        self.call("SetStreamKey", Some((site, key).to_variant())).await.map(drop)
+    }
+
+    pub async fn has_stream_key(&self, site: &str) -> bool {
+        self.call("HasStreamKey", Some((site,).to_variant())).await.ok().and_then(|v| v.child_value(0).get()).unwrap_or(false)
+    }
+
+    pub async fn stream_elapsed(&self) -> Result<u64, String> {
+        Ok(self.call("StreamElapsed", None).await?.child_value(0).get().unwrap_or(0))
+    }
+
+    pub async fn take_screenshot(&self) -> Result<(), String> {
+        self.call("TakeScreenshot", None).await.map(drop)
+    }
+
+    pub async fn set_mic_muted(&self, muted: bool) -> Result<(), String> {
+        self.call("SetMicMuted", Some((muted,).to_variant())).await.map(drop)
+    }
+
     pub async fn choose_screen(&self) -> Result<(), String> {
         self.call("ChooseScreen", None).await.map(drop)
     }
@@ -102,7 +130,7 @@ impl Client {
         let _ = self.call("Quit", None).await;
     }
 
-    /// Settings, Recording, Replay or Shortcuts.
+    /// Settings, Recording, Replay, Stream or Shortcuts.
     pub fn property(&self, name: &str) -> String {
         self.0.cached_property(name).and_then(|v| v.str().map(str::to_owned)).unwrap_or_default()
     }

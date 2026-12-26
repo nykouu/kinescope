@@ -1,5 +1,6 @@
 use crate::app::App;
-use crate::widgets::{group, page};
+use crate::client::Client;
+use crate::widgets::{group, page, row};
 use adw::prelude::*;
 use gtk::glib;
 use kinescope_core::engine;
@@ -10,10 +11,10 @@ use std::rc::Rc;
 use std::time::Duration;
 
 pub fn build(app: &App) -> gtk::Widget {
-    page(&[recording(app).upcast_ref(), replay(app).upcast_ref(), what(app).upcast_ref()]).upcast()
+    page(&[recording(app).upcast_ref(), replay(app).upcast_ref(), what(app).upcast_ref(), quick(app).upcast_ref()]).upcast()
 }
 
-fn card(title: &str) -> (gtk::Box, gtk::Label, gtk::Label) {
+pub fn card(title: &str) -> (gtk::Box, gtk::Label, gtk::Label) {
     let card = gtk::Box::builder().css_classes(["card", "k-card"]).spacing(12).build();
     let text = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(3).hexpand(true).valign(gtk::Align::Center).build();
     let title = gtk::Label::builder().label(title).css_classes(["title-2", "numeric"]).xalign(0.0).build();
@@ -24,7 +25,7 @@ fn card(title: &str) -> (gtk::Box, gtk::Label, gtk::Label) {
     (card, title, note)
 }
 
-fn button(label: &str, class: &str) -> gtk::Button {
+pub fn button(label: &str, class: &str) -> gtk::Button {
     let b = gtk::Button::builder().label(label).valign(gtk::Align::Center).css_classes(["pill"]).build();
     if !class.is_empty() {
         b.add_css_class(class);
@@ -146,12 +147,54 @@ fn replay(app: &App) -> gtk::Box {
         let text = match state.as_str() {
             "on" => format!("The last {} are ready", length(app.settings().replay.seconds)),
             "starting" => "Waiting for a screen to be chosen".into(),
+            // The switch stands for more than this moment.
+            "waiting" if app.settings().watches_games() => "Waiting for a game, or for its next try".into(),
             "waiting" => "Interrupted, starting again soon".into(),
             _ => "Keeps the last moments, ready to save".into(),
         };
         note.set_label(&text);
     });
     card
+}
+
+/// Shows the time as long as `on` says so.
+pub fn follow_time<F: std::future::Future<Output = Result<u64, String>>>(
+    app: &App,
+    title: &gtk::Label,
+    on: impl Fn() -> bool + 'static,
+    time: impl Fn(Client) -> F + 'static,
+) {
+    let (app, title) = (app.clone(), title.clone());
+    glib::spawn_future_local(async move {
+        while on() {
+            let Some(client) = app.client() else { break };
+            if let Ok(t) = time(client).await {
+                if on() {
+                    title.set_label(&format!("{}:{:02}:{:02}", t / 3600, t / 60 % 60, t % 60));
+                }
+            }
+            glib::timeout_future(Duration::from_millis(500)).await;
+        }
+    });
+}
+
+fn quick(app: &App) -> adw::PreferencesGroup {
+    let group = group("");
+    let shot = gtk::Button::builder().label("Take").valign(gtk::Align::Center).build();
+    let a = app.clone();
+    shot.connect_clicked(move |_| {
+        // The window shouldn't be in it.
+        a.window.minimize();
+        let a2 = a.clone();
+        a.run(move |c| async move {
+            glib::timeout_future(Duration::from_millis(400)).await;
+            let result = c.take_screenshot().await;
+            a2.window.present();
+            result
+        });
+    });
+    group.add(&row("Screenshot", "Of the same screen, saved to the gallery", &shot));
+    group
 }
 
 /// Also used on the replay page.

@@ -70,6 +70,10 @@ impl App {
         self.client().map(|c| c.property("Replay")).unwrap_or_default()
     }
 
+    pub fn stream(&self) -> String {
+        self.client().map(|c| c.property("Stream")).unwrap_or_default()
+    }
+
     /// Calls `f` now and whenever the settings or the service change.
     pub fn watch(&self, f: impl Fn(&App) + 'static) {
         self.updating.set(true);

@@ -95,14 +95,14 @@ pub fn build(app: &App) -> gtk::Widget {
     });
     let first = gtk::Box::builder().spacing(6).build();
     first.append(&search);
-    first.append(&g.menu());
 
     let me = g.clone();
-    let kinds = Choice::new(&[(None, "All"), (Some(Kind::Replay), "Replays"), (Some(Kind::Recording), "Recordings")], move |k| {
-        if me.kind.replace(k) != k {
-            me.fill();
-        }
-    });
+    let kinds =
+        Choice::new(&[(None, "All"), (Some(Kind::Replay), "Replays"), (Some(Kind::Recording), "Recordings"), (Some(Kind::Screenshot), "Pictures")], move |k| {
+            if me.kind.replace(k) != k {
+                me.fill();
+            }
+        });
     kinds.set(None);
     let me = g.clone();
     g.games.connect_selected_notify(move |d| {
@@ -116,7 +116,7 @@ pub fn build(app: &App) -> gtk::Widget {
     // Long names are shortened, or they would make the window wide.
     let names = gtk::SignalListItemFactory::new();
     names.connect_setup(|_, item| {
-        let label = gtk::Label::builder().xalign(0.0).ellipsize(gtk::pango::EllipsizeMode::End).width_chars(10).max_width_chars(26).build();
+        let label = gtk::Label::builder().xalign(0.0).ellipsize(gtk::pango::EllipsizeMode::End).width_chars(8).max_width_chars(20).build();
         item.downcast_ref::<gtk::ListItem>().expect("a list item").set_child(Some(&label));
     });
     names.connect_bind(|_, item| {
@@ -126,11 +126,10 @@ pub fn build(app: &App) -> gtk::Widget {
         }
     });
     g.games.set_factory(Some(&names));
-    g.games.set_halign(gtk::Align::End);
-    g.games.set_hexpand(true);
     let second = gtk::Box::builder().spacing(6).build();
     second.append(&kinds.widget);
-    second.append(&g.games);
+    first.append(&g.games);
+    first.append(&g.menu());
 
     let scroll = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).child(&list).build();
     let wait = adw::StatusPage::builder().title("Looking for Clips").build();
@@ -157,7 +156,7 @@ pub fn build(app: &App) -> gtk::Widget {
     let before = RefCell::new(None);
     app.watch(move |app| {
         let s = app.settings();
-        let now = Some((s.recordings(), s.replays(), app.recording(), app.saves.get()));
+        let now = Some((s.recordings(), s.replays(), s.screenshots(), app.recording(), app.saves.get()));
         if before.replace(now.clone()) != now && p.upgrade().is_some_and(|p| p.is_mapped()) {
             me.look();
         }
@@ -335,7 +334,11 @@ impl Gallery {
         let over = gtk::Overlay::builder().child(&adw::Bin::builder().height_request(118).build()).build();
         over.add_overlay(&picture);
         over.add_overlay(&length);
-        let open = gtk::Button::builder().child(&over).css_classes(["flat", "k-clip"]).tooltip_text("Play and Trim").build();
+        let open = gtk::Button::builder()
+            .child(&over)
+            .css_classes(["flat", "k-clip"])
+            .tooltip_text(if clip.kind == Kind::Screenshot { "Open" } else { "Play and Trim" })
+            .build();
         open.update_property(&[gtk::accessible::Property::Label(&clip.title())]);
         let (me, c) = (self.clone(), clip.clone());
         open.connect_clicked(move |_| me.open(&c));
@@ -372,7 +375,7 @@ impl Gallery {
             Some(Some((texture, seconds))) => {
                 picture.set_paintable(Some(&texture));
                 length.set_label(&clock(seconds));
-                length.set_visible(true);
+                length.set_visible(seconds > 0.0);
             }
             Some(None) => {}
             None => self.queue.borrow_mut().push_back(Waiting { clip, picture: picture.downgrade(), length: length.downgrade() }),
@@ -400,10 +403,7 @@ impl Gallery {
                 actions.add_action(&action);
             };
             add("open", Rc::new(|me, c| me.open(c)));
-            add(
-                "play",
-                Rc::new(|me, c| gtk::FileLauncher::new(Some(&gio::File::for_path(&c.path))).launch(Some(&me.app.window), gio::Cancellable::NONE, |_| {})),
-            );
+            add("play", Rc::new(|me, c| me.launch(c)));
             add(
                 "show",
                 Rc::new(|me, c| {
@@ -453,14 +453,25 @@ impl Gallery {
                 menu.append_section(None, &s);
                 s
             };
-            section(&[("Trim…", "clip.open"), ("Open in Video Player", "clip.play"), ("Show in Files", "clip.show")]);
+            if clip.kind == Kind::Screenshot {
+                section(&[("Open", "clip.play"), ("Show in Files", "clip.show")]);
+            } else {
+                section(&[("Trim…", "clip.open"), ("Open in Video Player", "clip.play"), ("Show in Files", "clip.show")]);
+            }
             section(&[("Rename…", "clip.rename")]).append_submenu(Some("Game"), &games);
             section(&[("Move to Trash", "clip.trash")]);
             more.set_menu_model(Some(&menu));
         });
     }
 
+    fn launch(&self, clip: &Clip) {
+        gtk::FileLauncher::new(Some(&gio::File::for_path(&clip.path))).launch(Some(&self.app.window), gio::Cancellable::NONE, |_| {});
+    }
+
     fn open(&self, clip: &Clip) {
+        if clip.kind == Kind::Screenshot {
+            return self.launch(clip);
+        }
         let me = self.clone();
         editor::open(&self.app, &clip.path, move || me.look());
     }
@@ -543,7 +554,7 @@ impl Gallery {
                 if let (Some((texture, seconds)), Some(picture), Some(length)) = (&known, w.picture.upgrade(), w.length.upgrade()) {
                     picture.set_paintable(Some(texture));
                     length.set_label(&clock(*seconds));
-                    length.set_visible(true);
+                    length.set_visible(*seconds > 0.0);
                 }
                 me.known.borrow_mut().insert(w.clip.key(), known);
             }
@@ -568,7 +579,7 @@ fn date(clip: &Clip) -> glib::DateTime {
 /// "Replay, 11:20 AM" for names that came by themselves. The date is right below.
 fn short(clip: &Clip) -> String {
     let title = clip.title();
-    let kind = ["Replay ", "Recording "].into_iter().find_map(|k| Some((k, title.strip_prefix(k)?)));
+    let kind = ["Replay ", "Recording ", "Screenshot "].into_iter().find_map(|k| Some((k, title.strip_prefix(k)?)));
     let Some((kind, _)) = kind.filter(|(_, rest)| rest.len() >= 19 && rest.starts_with(|c: char| c.is_ascii_digit())) else { return title };
     let time = date(clip);
     // Not all languages have an AM and PM.

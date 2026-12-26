@@ -9,7 +9,9 @@ use kinescope_core::settings::Track;
 pub fn build(app: &App) -> gtk::Widget {
     let mixing = group("Mixing");
     mixing.add(&switch(app, "Keep Tracks Separate", "Each source can be edited on its own", |s| !s.merge_tracks, |s, on| s.merge_tracks = !on));
-    page(&[tracks(app).upcast_ref(), mixing.upcast_ref()]).upcast()
+    let mic = group("");
+    mic.add(&switch(app, "Mute Microphones", "Records silence instead, also while it is running", |s| s.mic_muted, |s, on| s.mic_muted = on));
+    page(&[tracks(app).upcast_ref(), mic.upcast_ref(), mixing.upcast_ref()]).upcast()
 }
 
 fn tracks(app: &App) -> adw::PreferencesGroup {
@@ -26,6 +28,7 @@ fn tracks(app: &App) -> adw::PreferencesGroup {
     let list = Tracks::new(&group, true, move |edit| match edit {
         Edit::Switch(i, on) => a.change(|s| s.tracks[i].on = on),
         Edit::Rename(i, name) => a.change(|s| s.tracks[i].name = name),
+        Edit::Volume(i, volume) => a.change(|s| s.tracks[i].volume = volume),
         Edit::Move(from, to) => a.change(|s| {
             let t = s.tracks.remove(from);
             s.tracks.insert(to, t);
@@ -38,7 +41,12 @@ fn tracks(app: &App) -> adw::PreferencesGroup {
         let items = s.tracks.iter().map(|t| {
             number += u32::from(t.on);
             let about = t.sources.iter().map(|s| describe(s)).collect::<Vec<_>>().join(", ");
-            Item { name: t.name.clone(), about: if t.on && !s.merge_tracks { format!("Track {number} · {about}") } else { about }, on: t.on }
+            Item {
+                name: t.name.clone(),
+                about: if t.on && !s.merge_tracks { format!("Track {number} · {about}") } else { about },
+                on: t.on,
+                volume: Some(t.volume),
+            }
         });
         list.show(items.collect());
         empty.set_visible(s.tracks.is_empty());
@@ -88,7 +96,7 @@ fn choose(app: &App) {
                 row.add_suffix(&gtk::Image::from_icon_name("list-add-symbolic"));
                 let (a, d) = (a.clone(), d.clone());
                 row.connect_activated(move |_| {
-                    a.change(|s| s.tracks.push(Track { name: name.clone(), sources: vec![source.clone()], on: true }));
+                    a.change(|s| s.tracks.push(Track::new(&name, &source)));
                     d.close();
                 });
                 g.add(&row);

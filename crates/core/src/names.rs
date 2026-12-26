@@ -8,6 +8,10 @@ pub fn recording(dir: &Path, now: DateTime<Local>, extension: &str) -> PathBuf {
     free(&dir.join(format!("Recording {}.{extension}", now.format("%Y-%m-%d %H-%M-%S"))))
 }
 
+pub fn screenshot(dir: &Path, now: DateTime<Local>, extension: &str) -> PathBuf {
+    free(&dir.join(format!("Screenshot {}.{extension}", now.format("%Y-%m-%d %H-%M-%S"))))
+}
+
 /// This path, or one with a number if something is there already.
 pub fn free(path: &Path) -> PathBuf {
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();

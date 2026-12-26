@@ -3,6 +3,8 @@
 mod bus;
 mod job;
 mod notify;
+mod play;
+mod screenshot;
 mod shortcuts;
 mod sleep;
 
@@ -55,13 +57,23 @@ async fn serve() -> Result<(), String> {
     let (shortcuts_on, shortcuts_rx) = watch::channel(settings.shortcuts);
     let settings = Arc::new(Mutex::new(settings));
     let (tell, mut events) = mpsc::unbounded_channel();
-    let recording = Job::new(Role::Recording, settings.clone(), tell.clone());
-    let replay = Job::new(Role::Replay, settings.clone(), tell);
-    let quit = Arc::new(Notify::new());
+    let game = Arc::new(Mutex::new(None));
+    let job = |role| Job::new(role, settings.clone(), game.clone(), tell.clone());
+    let (recording, replay, stream) = (job(Role::Recording), job(Role::Replay), job(Role::Stream));
+    let (quit, again) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    let mut play = play::Play { settings: settings.clone(), game: game.clone(), replay: replay.clone(), again: again.clone(), missing: 0 };
+    // Before replay starts, as it may have to wait for a game.
+    play.look().await;
+    tokio::spawn(play.run());
 
     let service = bus::Service {
         recording: recording.clone(),
         replay: replay.clone(),
+        stream: stream.clone(),
+        events: tell.clone(),
+        game,
+        again,
+        camera: Default::default(),
         settings: settings.clone(),
         quit: quit.clone(),
         shortcuts_on,
@@ -76,7 +88,7 @@ async fn serve() -> Result<(), String> {
 
     let notifier = notify::Notifier::new(bus.clone());
     tokio::spawn(shortcuts::watch(shortcuts_rx, object.clone()));
-    let asleep = [recording.clone(), replay.clone()].to_vec();
+    let asleep = [recording.clone(), replay.clone(), stream.clone()].to_vec();
     tokio::spawn(async move {
         if let Err(e) = sleep::watch(asleep).await {
             eprintln!("Sleep goes unnoticed: {e}");
@@ -101,12 +113,13 @@ async fn serve() -> Result<(), String> {
         });
     }
 
-    let (mut rec, mut rep) = (recording.status.clone(), replay.status.clone());
+    let (mut rec, mut rep, mut live) = (recording.status.clone(), replay.status.clone(), stream.status.clone());
     let (mut term, mut int) = (signal(SignalKind::terminate()).map_err(|e| e.to_string())?, signal(SignalKind::interrupt()).map_err(|e| e.to_string())?);
     loop {
         tokio::select! {
             Ok(()) = rec.changed() => { rec.borrow_and_update(); let _ = object.get().await.recording_changed(object.signal_emitter()).await; }
             Ok(()) = rep.changed() => { rep.borrow_and_update(); let _ = object.get().await.replay_changed(object.signal_emitter()).await; }
+            Ok(()) = live.changed() => { live.borrow_and_update(); let _ = object.get().await.stream_changed(object.signal_emitter()).await; }
             Some(event) = events.recv() => {
                 let wanted = settings.lock().unwrap().notifications;
                 let watched = object.get().await.watched.load(Relaxed);
@@ -116,7 +129,11 @@ async fn serve() -> Result<(), String> {
                         println!("Saved {}", path.display());
                         let _ = object.clip_saved(&path.to_string_lossy(), role.id()).await;
                         if notify {
-                            let title = if role == Role::Replay { "Replay Saved" } else { "Recording Saved" };
+                            let title = match role {
+                                Role::Replay => "Replay Saved",
+                                Role::Screenshot => "Screenshot Saved",
+                                _ => "Recording Saved",
+                            };
                             let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
                             notifier.show(title, &name, Some(path)).await;
                         }
@@ -136,6 +153,6 @@ async fn serve() -> Result<(), String> {
         }
     }
     // Finish what is being recorded before going away.
-    let _ = tokio::join!(recording.ask(Order::Stop), replay.ask(Order::Stop));
+    let _ = tokio::join!(recording.ask(Order::Stop), replay.ask(Order::Stop), stream.ask(Order::Stop));
     Ok(())
 }
