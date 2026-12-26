@@ -3,7 +3,7 @@
 
 Needs dbus-daemon, python3-dbus and python3-gi. Records nothing and leaves the desktop alone.
 """
-import json, os, pathlib, signal, subprocess, sys, tempfile, time
+import json, os, pathlib, re, signal, subprocess, sys, tempfile, time
 
 here = pathlib.Path(__file__).resolve().parent
 bins = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else here.parent / "target/debug").resolve()
@@ -516,6 +516,57 @@ def replay_only_in_games():
     wait(lambda: state("Instant Replay") == "waiting", "it waits for a game")
     cli("replay", "off")
     assert state("Instant Replay") == "off"
+
+
+@test
+def tray_icon():
+    desktop()
+    assert "tray" not in happened(), "only for those who want it"
+    cli("tray", "on")
+    wait(lambda: "tray " in happened(), "it is there")
+    item = [l for l in happened().splitlines() if l.startswith("tray ")][-1].split()[1]
+
+    def to_item(*what):
+        r = subprocess.run(["dbus-send", "--session", "--print-reply", f"--dest={item}", *what], env=env, capture_output=True, text=True)
+        return r.stdout if r.returncode == 0 else ""
+
+    def dot():
+        return "kinescope-tray-recording-symbolic" in to_item("/StatusNotifierItem", "org.freedesktop.DBus.Properties.Get", "string:org.kde.StatusNotifierItem", "string:IconName")
+
+    def choose(label):
+        layout = to_item("/MenuBar", "com.canonical.dbusmenu.GetLayout", "int32:0", "int32:-1", "array:string:label")
+        ids = dict((name, i) for i, name in re.findall(r"int32 (\d+)\s+array \[\s+dict entry\(\s+string \"label\"\s+variant\s+string \"([^\"]+)\"", layout))
+        to_item("/MenuBar", "com.canonical.dbusmenu.Event", f"int32:{ids[label]}", "string:clicked", "variant:int32:0", "uint32:0")
+
+    assert not dot()
+    choose("Start Recording")
+    wait(lambda: state("Recording") == "on" and dot(), "a red dot while recording")
+    choose("Pause Recording")
+    wait(lambda: state("Recording") == "paused" and not dot(), "none while paused")
+    choose("Stop Recording")
+    wait(lambda: state("Recording") == "off", "it is saved")
+    choose("Instant Replay")
+    wait(lambda: state("Instant Replay") == "on" and dot(), "a red dot while a replay is kept")
+    assert json.loads(cli("settings"))["replay"]["on"]
+    choose("Save Replay")
+    wait(lambda: len(files("Replays")) == 1, "saved from the menu")
+    choose("Instant Replay")
+    wait(lambda: state("Instant Replay") == "off" and not dot(), "and gone again")
+    choose("Mute Microphone")
+    wait(lambda: json.loads(cli("settings"))["mic_muted"], "it is muted")
+    cli("tray", "off")
+    wait(lambda: not to_item("/StatusNotifierItem", "org.freedesktop.DBus.Peer.Ping"), "it is gone")
+
+
+@test
+def a_tray_that_comes_later_or_never():
+    desktop("org.kde.StatusNotifierWatcher")
+    cli("tray", "on")
+    wait(lambda: "shows no tray icons" in happened(), "it says so")
+    started[-1].kill(), started[-1].wait()
+    (fake / "desktop").unlink()
+    desktop()
+    wait(lambda: "tray " in happened(), "it appears")
 
 
 def clean():

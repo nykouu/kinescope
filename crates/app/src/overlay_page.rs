@@ -100,6 +100,7 @@ fn background(app: &App) -> adw::PreferencesGroup {
         }
     });
     group.add(&login);
+    group.add(&switch(app, "Tray Icon", "With a red dot while recording, streaming or keeping a replay", |s| s.tray, |s, on| s.tray = on));
     group.add(&switch(app, "Notifications", "When a clip is saved or something goes wrong", |s| s.notifications, |s, on| s.notifications = on));
     group
 }

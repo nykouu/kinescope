@@ -14,6 +14,7 @@ if [ "${1:-}" = --remove ]; then
     rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/autostart/$id.Service.desktop"
     rm -f "$prefix/bin/kinescope" "$prefix/bin/kinescope-overlay" "$prefix/bin/kinescope-service" "$prefix/bin/kinescope-cli" "$service"
     rm -f "$share/applications/$id.desktop" "$share/icons/hicolor/scalable/apps/$id.svg"
+    rm -f "$share/icons/hicolor/symbolic/apps/kinescope-tray-symbolic.svg" "$share/icons/hicolor/symbolic/apps/kinescope-tray-recording-symbolic.svg"
     rm -f "$prefix/lib/kinescope/gpu-screen-recorder" "$prefix/lib/kinescope/gsr-kms-server" "$prefix/lib/kinescope/gpu-screen-recorder.LICENSE"
     rmdir "$prefix/lib/kinescope" 2> /dev/null || true
     echo "Removed Kinescope"
@@ -35,6 +36,7 @@ mkdir -p "$prefix/bin" "$(dirname "$service")"
 install -m755 target/release/kinescope target/release/kinescope-overlay target/release/kinescope-service target/release/kinescope-cli "$prefix/bin/"
 sed "s|@bindir@|$prefix/bin|" data/io.github.nykouu.Kinescope.Service.service.in > "$service"
 install -Dm644 "data/icons/$id.svg" "$share/icons/hicolor/scalable/apps/$id.svg"
+install -Dm644 -t "$share/icons/hicolor/symbolic/apps" data/icons/symbolic/*.svg
 mkdir -p "$share/applications"
 # The menu may not have ~/.local/bin on its path.
 sed "s|^Exec=.*|Exec=\"$prefix/bin/kinescope\"|" "data/$id.desktop" > "$share/applications/$id.desktop"

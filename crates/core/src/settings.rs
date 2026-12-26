@@ -180,6 +180,8 @@ pub struct Settings {
     /// Shortcuts that work in every app. Off until asked for, as the desktop may show a question about it.
     pub shortcuts: bool,
     pub notifications: bool,
+    /// An icon in the desktop's tray, with a red dot while something is captured
+    pub tray: bool,
     /// Puts clips in a folder for the game that was running.
     pub game_folders: bool,
     /// Unset: Recordings and Replays in the Videos folder.
@@ -208,6 +210,7 @@ impl Default for Settings {
             overlay: Overlay::default(),
             shortcuts: false,
             notifications: true,
+            tray: false,
             game_folders: true,
             recordings_folder: None,
             replays_folder: None,

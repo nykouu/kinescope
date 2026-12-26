@@ -56,6 +56,10 @@ overlay, Alt+F9 to record, Alt+F8 to pause, Alt+F10 to save the replay, Alt+F7 f
 screenshot and Alt+F6 to mute the microphone. They are off until switched on, on the Overlay page. On desktops without that portal, bind these
 commands in their own settings: `kinescope-cli overlay`, `record`, `pause`, `save`, `screenshot` and `mic`.
 
+`kinescope-cli tray on` shows an icon in the tray, with a red dot while something is
+recorded, streamed or kept for a replay. A click opens the window, a middle click the
+overlay, and a right click a menu.
+
 `kinescope-cli login on` starts the service at login, so replay is always there.
 
 ## Gallery and trimming

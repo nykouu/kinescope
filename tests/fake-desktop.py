@@ -86,6 +86,23 @@ class Notifications(dbus.service.Object):
         self.ActionInvoked(dbus.UInt32(self.last), "show")
 
 
+W = "org.kde.StatusNotifierWatcher"
+
+
+class Tray(dbus.service.Object):
+    @dbus.service.method(W, in_signature="s", sender_keyword="sender")
+    def RegisterStatusNotifierItem(self, name, sender):
+        note(f"tray {name if not name.startswith('/') else sender}")
+
+    @dbus.service.method("org.freedesktop.DBus.Properties", in_signature="ss", out_signature="v")
+    def Get(self, interface, name):
+        return {"IsStatusNotifierHostRegistered": True, "ProtocolVersion": 0, "RegisteredStatusNotifierItems": dbus.Array([], signature="s")}[name]
+
+    @dbus.service.method("org.freedesktop.DBus.Properties", in_signature="s", out_signature="a{sv}")
+    def GetAll(self, interface):
+        return {"IsStatusNotifierHostRegistered": True, "ProtocolVersion": 0, "RegisteredStatusNotifierItems": dbus.Array([], signature="s")}
+
+
 class Files(dbus.service.Object):
     @dbus.service.method(F, in_signature="ass")
     def ShowItems(self, uris, startup):
@@ -94,7 +111,7 @@ class Files(dbus.service.Object):
 
 DBusGMainLoop(set_as_default=True)
 bus = dbus.SessionBus()
-names = [dbus.service.BusName(n, bus) for n in ["org.freedesktop.portal.Desktop", N, F] if n not in sys.argv[1:]]
-Desktop(bus, DESKTOP), Notifications(bus, "/org/freedesktop/Notifications"), Files(bus, "/org/freedesktop/FileManager1")
+names = [dbus.service.BusName(n, bus) for n in ["org.freedesktop.portal.Desktop", N, F, W] if n not in sys.argv[1:]]
+Desktop(bus, DESKTOP), Notifications(bus, "/org/freedesktop/Notifications"), Files(bus, "/org/freedesktop/FileManager1"), Tray(bus, "/StatusNotifierWatcher")
 print("ready", flush=True)
 GLib.MainLoop().run()

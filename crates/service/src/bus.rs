@@ -31,6 +31,8 @@ pub struct Service {
     pub quit: Arc<tokio::sync::Notify>,
     /// Follows the setting
     pub shortcuts_on: watch::Sender<bool>,
+    /// Follows what the tray icon needs to know: whether it is wanted, and whether the microphone is muted
+    pub tray: watch::Sender<(bool, bool)>,
     /// The keys the desktop gave them, as JSON. Empty: not set up
     pub shortcuts: Mutex<String>,
     /// The window is open and in front
@@ -46,6 +48,8 @@ impl Service {
         let mut settings = self.settings.lock().unwrap();
         edit(&mut settings);
         self.shortcuts_on.send_if_modified(|on| std::mem::replace(on, settings.shortcuts) != settings.shortcuts);
+        let tray = (settings.tray, settings.mic_muted);
+        self.tray.send_if_modified(|t| std::mem::replace(t, tray) != tray);
         settings.save(&Settings::path()).map_err(|e| failed(format!("The settings could not be saved: {e}")))
     }
 
@@ -95,15 +99,27 @@ impl Service {
         let _ = self.shortcuts_changed(me.signal_emitter()).await;
     }
 
-    /// Somebody pressed a shortcut. Nobody waits for an answer, so problems are shown another way.
+    /// Somebody pressed a shortcut, or chose something in the tray. Nobody waits for an answer, so problems are shown another way.
     pub async fn press(&self, me: &InterfaceRef<Service>, id: &str) {
         let recording = self.recording.status.borrow().state;
         let result = match id {
             "overlay" => overlay(),
+            "quit" => {
+                self.quit.notify_one();
+                Ok(())
+            }
             "record" if recording == State::Off => self.recording.ask(Order::Start).await.map(drop),
             "record" => self.recording.ask(Order::Stop).await.map(drop),
             "pause" => self.recording.ask(|r| Order::Pause(recording != State::Paused, r)).await,
             "save" => self.replay.ask(|r| Order::Save(0, r)).await.map(drop),
+            "replay" => {
+                let on = self.replay.status.borrow().state == State::Off;
+                let result = self.set_replay(on).await.map_err(|e| e.to_string());
+                let _ = self.settings_changed(me.signal_emitter()).await;
+                result
+            }
+            "stream" if self.stream.status.borrow().state == State::Off => self.stream.ask(Order::Start).await.map(drop),
+            "stream" => self.stream.ask(Order::Stop).await.map(drop),
             "screenshot" => self.shoot().await.map(drop),
             "mic" => {
                 let mut new = self.settings.lock().unwrap().clone();

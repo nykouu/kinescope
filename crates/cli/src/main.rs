@@ -22,6 +22,7 @@ Usage: kinescope-cli <command>
   stream [start|stop|toggle]   Go live, or stop
   stream key <site>            Save the key for twitch, youtube or custom. It is asked for
   overlay                      Open or close the overlay
+  tray [on|off]                Show an icon in the tray
   status                       What is going on
 
   format [preset]              Show or choose: everyday, editing, small, archive
@@ -250,6 +251,16 @@ fn run(args: &[&str]) -> Result<(), String> {
         ["settings", "set"] => {
             let text = std::io::read_to_string(std::io::stdin()).map_err(|e| e.to_string())?;
             service.apply_settings(&text).map_err(say)?;
+        }
+        ["tray", rest @ ..] => {
+            match rest {
+                [] => {}
+                ["on"] => edit(&|s| s.tray = true)?,
+                ["off"] => edit(&|s| s.tray = false)?,
+                _ => return Err(HELP.into()),
+            }
+            let s = Settings::parse(&service.settings().map_err(say)?).map_err(|e| e.to_string())?;
+            println!("The tray icon is {}", if s.tray { "on" } else { "off" });
         }
         ["overlay"] => service.toggle_overlay().map_err(say)?,
         ["quit"] => service.quit().map_err(say)?,

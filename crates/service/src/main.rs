@@ -7,6 +7,7 @@ mod play;
 mod screenshot;
 mod shortcuts;
 mod sleep;
+mod tray;
 
 use bus::ServiceSignals;
 use job::{Event, Job, Order, State};
@@ -55,6 +56,7 @@ async fn serve() -> Result<(), String> {
     }
     let start_replay = settings.replay.on;
     let (shortcuts_on, shortcuts_rx) = watch::channel(settings.shortcuts);
+    let (tray_tx, tray_rx) = watch::channel((settings.tray, settings.mic_muted));
     let settings = Arc::new(Mutex::new(settings));
     let (tell, mut events) = mpsc::unbounded_channel();
     let game = Arc::new(Mutex::new(None));
@@ -77,6 +79,7 @@ async fn serve() -> Result<(), String> {
         settings: settings.clone(),
         quit: quit.clone(),
         shortcuts_on,
+        tray: tray_tx,
         shortcuts: Mutex::default(),
         watched: Default::default(),
     };
@@ -88,6 +91,7 @@ async fn serve() -> Result<(), String> {
 
     let notifier = notify::Notifier::new(bus.clone());
     tokio::spawn(shortcuts::watch(shortcuts_rx, object.clone()));
+    tokio::spawn(tray::watch(tray_rx, [recording.status.clone(), replay.status.clone(), stream.status.clone()], object.clone()));
     let asleep = [recording.clone(), replay.clone(), stream.clone()].to_vec();
     tokio::spawn(async move {
         if let Err(e) = sleep::watch(asleep).await {
