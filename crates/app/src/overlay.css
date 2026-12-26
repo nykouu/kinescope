@@ -1,0 +1,9 @@
+.k-overlay { background: none; }
+.k-overlay.k-dim { background: rgba(0, 0, 6, 0.45); }
+.k-panel { background-color: @dialog_bg_color; color: @dialog_fg_color; border-radius: 18px; padding: 24px; box-shadow: 0 0 0 1px alpha(white, 0.08), 0 6px 24px alpha(black, 0.4); margin: 24px; }
+.k-strip { border-radius: 15px; padding: 6px; }
+.k-time { padding: 0 12px; }
+.k-time.k-on { color: @error_color; }
+.k-tile { padding: 18px; font-weight: normal; }
+.k-tile.k-active { background-color: @destructive_bg_color; color: @destructive_fg_color; }
+.k-keys { padding: 3px 8px; border-radius: 6px; background-color: alpha(currentColor, 0.12); }

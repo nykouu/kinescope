@@ -1,0 +1,457 @@
+#!/usr/bin/python3
+"""Tests the service from outside, on buses of its own: tests/service.py [folder with the programs]
+
+Needs dbus-daemon, python3-dbus and python3-gi. Records nothing and leaves the desktop alone.
+"""
+import json, os, pathlib, signal, subprocess, sys, tempfile, time
+
+here = pathlib.Path(__file__).resolve().parent
+bins = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else here.parent / "target/debug").resolve()
+root = pathlib.Path(tempfile.mkdtemp(prefix="kinescope-test-"))
+fake, videos = root / "fake", root / "home/Videos"
+for d in (fake, root / "run", root / "home"):
+    d.mkdir(mode=0o700)
+env = {k: v for k, v in os.environ.items() if not k.startswith(("XDG_", "DBUS_", "WAYLAND_"))}
+env |= {"HOME": str(root / "home"), "XDG_RUNTIME_DIR": str(root / "run"), "FAKE_DIR": str(fake), "KINESCOPE_ENGINE": str(here / "fake-engine.py")}
+started = []
+
+
+def bus(var):
+    address = f"unix:path={root}/{var}"
+    conf = root / f"{var}.conf"
+    conf.write_text(f"""<busconfig><type>session</type><listen>{address}</listen><auth>EXTERNAL</auth>
+        <policy context="default"><allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/><allow own="*"/></policy></busconfig>""")
+    started.append(subprocess.Popen(["dbus-daemon", f"--config-file={conf}", "--nofork"], env=env))
+    wait(lambda: (root / var).exists(), f"{var} is up")
+    env[var] = address
+
+
+def wait(what, name, seconds=10):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if what():
+            return
+        time.sleep(0.02)
+    raise AssertionError(f"Waited too long: {name}\n{log.read_text() if log.exists() else ''}")
+
+
+def cli(*args, ok=True, **kw):
+    r = subprocess.run([bins / "kinescope-cli", *args], env=env, capture_output=True, text=True, timeout=40, **kw)
+    assert (r.returncode == 0) == ok, f"{args}: {r.stdout}{r.stderr}\n{log.read_text()}"
+    return (r.stdout + r.stderr).strip()
+
+
+def state(which):
+    return next(l.split(": ")[1].split(",")[0] for l in cli("status").splitlines() if l.startswith(which))
+
+
+def starts():
+    return [json.loads(l) for l in (fake / "starts").read_text().splitlines()] if (fake / "starts").exists() else []
+
+
+def files(kind):
+    return sorted((videos / kind).iterdir()) if (videos / kind).exists() else []
+
+
+def login(method):
+    r = subprocess.run(["dbus-send", f"--bus={env['DBUS_SYSTEM_BUS_ADDRESS']}", "--print-reply=literal", "--reply-timeout=15000", "--dest=org.freedesktop.login1",
+                        "/org/freedesktop/login1", f"kinescope.Test.{method}"], env=env, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    return float(r.stdout.split()[-1]) if r.stdout.strip() else None
+
+
+def desktop(*without):
+    d = subprocess.Popen([sys.executable, here / "fake-desktop.py", *without], env=env, stdout=subprocess.PIPE)
+    started.append(d)
+    assert d.stdout.readline() == b"ready\n"
+
+
+def on_desktop(path, method, *args):
+    dest = "org.freedesktop.Notifications" if "Notifications" in path else "org.freedesktop.portal.Desktop"
+    subprocess.run(["dbus-send", "--session", "--print-reply", f"--dest={dest}", path, f"kinescope.Test.{method}", *args], env=env, check=True, capture_output=True)
+
+
+def press(id):
+    on_desktop("/org/freedesktop/portal/desktop", "Press", f"string:{id}")
+
+
+def happened():
+    return (fake / "desktop").read_text() if (fake / "desktop").exists() else ""
+
+
+def change(**settings):
+    cli("settings", "set", input=json.dumps(json.loads(cli("settings")) | settings))
+
+
+def ask(*what):
+    r = subprocess.run(["dbus-send", "--session", "--print-reply=literal", "--dest=io.github.nykouu.Kinescope.Service", "/io/github/nykouu/Kinescope/Service", *what], env=env, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    return r.stdout.strip()
+
+
+def keys():
+    text = ask("org.freedesktop.DBus.Properties.Get", "string:io.github.nykouu.Kinescope.Service1", "string:Shortcuts").removeprefix("variant").strip()
+    return json.loads(text) if text else None
+
+
+def service():
+    p = subprocess.Popen([bins / "kinescope-service"], env=env, stdout=log.open("a"), stderr=subprocess.STDOUT)
+    started.append(p)
+    wait(lambda: subprocess.run([bins / "kinescope-cli", "status"], env=env, capture_output=True).returncode == 0, "the service is up")
+    return p
+
+
+log = root / "log"
+tests = []
+test = lambda f: tests.append(f) or f
+
+
+@test
+def records_and_saves():
+    out = cli("record", "start")
+    path = pathlib.Path(out.removeprefix("Recording to "))
+    assert path.parent == videos / "Recordings" and path.exists() and state("Recording") == "on"
+    assert cli("record", "start") == out, "a second start changes nothing"
+    assert cli("record", "stop") == f"Saved {path}" and state("Recording") == "off"
+    assert cli("record", "stop") == "Nothing was being recorded"
+
+
+@test
+def the_screen_is_asked_for_once():
+    for _ in range(3):
+        cli("record", "start"), cli("record", "stop")
+    assert (fake / "asked").read_text() == "asked\n"
+    cli("choose-screen"), cli("record", "start"), cli("record", "stop")
+    assert (fake / "asked").read_text() == "asked\n" * 2
+
+
+@test
+def pausing():
+    assert "Nothing is being recorded" in cli("pause", ok=False)
+    cli("record", "start"), cli("pause")
+    assert state("Recording") == "paused"
+    before = cli("status")
+    time.sleep(1.2)
+    assert cli("status") == before, "the clock stands still"
+    cli("pause")
+    assert state("Recording") == "on" and (fake / "paused").read_text().split() == ["True", "False"]
+    cli("record", "stop")
+
+
+@test
+def replays():
+    assert "not running" in cli("save", ok=False)
+    cli("replay", "on")
+    cli("save"), cli("save", "30")
+    assert [f.stem.split()[-1] for f in files("Replays")] == ["all", "30"]
+    cli("record", "start")
+    assert state("Instant Replay") == state("Recording") == "on", "both at once"
+    cli("record", "stop"), cli("replay", "off")
+
+
+@test
+def cancelling_is_not_retried():
+    (fake / "cancel").touch()
+    assert "No screen was chosen" in cli("record", "start", ok=False)
+    time.sleep(1.5)
+    assert len(starts()) == 1 and state("Recording") == "off"
+
+
+@test
+def a_failed_start_says_why():
+    (fake / "fail-1").touch()
+    assert "the display is not there yet" in cli("record", "start", ok=False)
+    assert state("Recording") == "off"
+    cli("record", "start"), cli("record", "stop")
+
+
+@test
+def a_picture_too_large_for_the_format():
+    (fake / "wide").touch()
+    out = cli("record", "start")
+    assert "too large for H.264, so it is recorded as HEVC" in out and state("Recording") == "on"
+    cli("record", "stop")
+    assert (fake / "asked").read_text().split() == ["asked"], "only one question"
+    cli("record", "start"), cli("record", "stop")
+    assert [s["args"][s["args"].index("-k") + 1] for s in starts()] == ["h264", "hevc", "hevc"], "it remembers what fits"
+    assert len(files("Recordings")) in (1, 2)
+    # A graphics card without the others makes the picture smaller instead.
+    (fake / "no-hevc").touch(), (fake / "no-av1").touch()
+    cli("choose-screen")
+    assert "made smaller, to 4096 pixels" in cli("replay", "on") and "-s" in starts()[-1]["args"]
+    (fake / "wide").unlink()
+    cli("choose-screen")
+    wait(lambda: state("Instant Replay") == "on" and "-s" not in starts()[-1]["args"], "as chosen again")
+
+
+@test
+def a_format_the_card_does_not_have():
+    (fake / "no-av1").touch()
+    cli("format", "editing")
+    assert "av1 is not supported" in cli("record", "start", ok=False), "not replaced in secret"
+
+
+@test
+def stopping_while_a_screen_is_being_chosen():
+    (fake / "slow").touch()
+    p = subprocess.Popen([bins / "kinescope-cli", "record", "start"], env=env, stderr=subprocess.PIPE, text=True)
+    wait(starts, "the engine was started")
+    assert state("Recording") == "starting"
+    cli("record", "stop")
+    assert "stopped before" in p.communicate(timeout=5)[1] and state("Recording") == "off"
+
+
+@test
+def a_crash_starts_it_again():
+    cli("replay", "on")
+    subprocess.run(["pkill", "-KILL", "-f", f"fake-engine.py.*{root}"])
+    wait(lambda: len(starts()) == 2 and state("Instant Replay") == "on", "it runs again")
+    cli("replay", "off")
+
+
+@test
+def sleep_and_wake():
+    cli("replay", "on"), cli("record", "start")
+    took = login("Sleep")
+    assert took < 2 and len(files("Recordings")) == 1, "the file was finished before sleep"
+    assert state("Recording") == state("Instant Replay") == "waiting"
+    assert subprocess.run(["pgrep", "-f", f"fake-engine.py.*{root}"]).returncode == 1, "nothing runs during sleep"
+    time.sleep(1)
+    # The display needs a moment to come back.
+    (fake / "fail-3").touch()
+    login("Wake")
+    wait(lambda: state("Recording") == state("Instant Replay") == "on", "both run again")
+    assert len(files("Recordings")) == 2, "it goes on in a new file"
+    assert (fake / "asked").read_text().count("asked") == 2, "no new questions, one for each at the start"
+    # And once more, to see that the lock was taken again.
+    assert login("Sleep") < 2
+    login("Wake")
+    wait(lambda: state("Recording") == "on", "it runs a third time")
+    cli("record", "stop"), cli("replay", "off")
+
+
+@test
+def a_paused_recording_stays_paused_after_sleep():
+    cli("record", "start"), cli("pause")
+    login("Sleep"), login("Wake")
+    wait(lambda: state("Recording") == "paused", "it is paused again")
+    assert (fake / "paused").read_text().split() == ["True", "True"]
+    cli("record", "stop")
+
+
+@test
+def sleep_can_end_it_and_save_first():
+    s = json.loads(cli("settings"))
+    s["sleep"] = {"resume": False, "save_replay_first": True}
+    cli("settings", "set", input=json.dumps(s))
+    cli("replay", "on")
+    login("Sleep")
+    assert len(files("Replays")) == 1
+    login("Wake")
+    wait(lambda: state("Instant Replay") == "off", "it stays off")
+    assert len(starts()) == 1
+
+
+@test
+def starting_during_sleep_waits_for_the_wake():
+    login("Sleep")
+    p = subprocess.Popen([bins / "kinescope-cli", "record", "start"], env=env, stdout=subprocess.PIPE, text=True)
+    wait(lambda: state("Recording") == "waiting", "it waits")
+    assert not starts()
+    login("Wake")
+    assert "Recording to" in p.communicate(timeout=10)[0] and state("Recording") == "on"
+    cli("record", "stop")
+
+
+@test
+def settings_apply_to_a_running_replay():
+    cli("replay", "on")
+    cli("format", "editing")
+    wait(lambda: len(starts()) == 2 and state("Instant Replay") == "on", "it uses the new format")
+    a = " ".join(starts()[1]["args"])
+    assert "-c mp4 -k av1 -ac pcm_s24" in a and "✓ DaVinci Resolve (Free)" in cli("format")
+    cli("settings", "set", input=cli("settings"))
+    time.sleep(0.3)
+    assert len(starts()) == 2, "the same settings change nothing"
+    cli("settings", "set", input="nonsense", ok=False)
+
+
+@test
+def a_restarted_service_goes_on_with_replay():
+    cli("replay", "on"), cli("record", "start")
+    p = started[-1]
+    p.send_signal(signal.SIGTERM)
+    assert p.wait(10) == 0 and len(files("Recordings")) == 1, "the recording was finished"
+    service()
+    wait(lambda: state("Instant Replay") == "on", "replay is back")
+    assert state("Recording") == "off"
+    assert subprocess.run([bins / "kinescope-service"], env=env, capture_output=True).returncode == 1, "only one at a time"
+
+
+@test
+def shortcuts():
+    desktop()
+    assert keys() is None and "register" not in happened(), "nothing is asked before it is wanted"
+    change(shortcuts=True)
+    wait(keys, "they are set up")
+    assert keys() == {"overlay": "Alt+z", "record": "Alt+F9", "save": "Alt+F10"}
+    assert "register io.github.nykouu.Kinescope" in happened()
+    press("record")
+    wait(lambda: state("Recording") == "on", "it records")
+    press("pause")
+    wait(lambda: state("Recording") == "paused", "it is paused")
+    press("pause")
+    wait(lambda: state("Recording") == "on", "it goes on")
+    press("record")
+    wait(lambda: state("Recording") == "off" and len(files("Recordings")) == 1, "it is saved")
+    # A problem is told, as there is nobody to answer to.
+    press("save")
+    wait(lambda: "not running" in happened(), "it says why")
+    cli("replay", "on"), press("save")
+    wait(lambda: len(files("Replays")) == 1, "the replay is saved")
+    cli("replay", "off")
+    change(shortcuts=False)
+    wait(lambda: keys() is None, "they are gone")
+    press("record")
+    time.sleep(0.3)
+    assert state("Recording") == "off"
+
+
+@test
+def shortcuts_with_a_very_quick_desktop():
+    desktop()
+    (fake / "quick").touch()
+    change(shortcuts=True)
+    wait(keys, "they are set up")
+
+
+@test
+def shortcuts_that_are_refused_or_impossible():
+    desktop()
+    (fake / "refuse").touch()
+    change(shortcuts=True)
+    wait(lambda: "shortcuts were not allowed" in happened(), "it says so")
+    assert keys() is None
+    started[-1].kill(), started[-1].wait()
+    desktop("org.freedesktop.portal.Desktop")
+    change(shortcuts=False), time.sleep(0.5), change(shortcuts=True)
+    wait(lambda: "can't set up shortcuts" in happened(), "it says what to do")
+    cli("record", "start"), cli("record", "stop")
+
+
+@test
+def shortcuts_come_back_with_the_desktop():
+    change(shortcuts=True)
+    p = started[-1]
+    p.terminate(), p.wait(10)
+    # Like a login: the service is there first.
+    service()
+    time.sleep(0.5)
+    desktop()
+    wait(keys, "it kept trying")
+    started[-1].kill(), started[-1].wait()
+    wait(lambda: keys() is None, "they are gone with the desktop")
+    desktop()
+    wait(keys, "they are back")
+    assert "not" not in happened()
+
+
+@test
+def notifications():
+    desktop()
+    cli("record", "start")
+    path = pathlib.Path(cli("record", "stop").removeprefix("Saved "))
+    wait(lambda: f"notify Recording Saved: {path.name}" in happened(), "it is shown")
+    on_desktop("/org/freedesktop/Notifications", "Click")
+    wait(lambda: f"show file://{str(path).replace(' ', '%20')}" in happened(), "a click shows the file")
+    # A window that is gone cannot be in front, whatever it said last.
+    ask("io.github.nykouu.Kinescope.Service1.SetWatched", "boolean:true")
+    cli("record", "start"), cli("record", "stop")
+    wait(lambda: happened().count("notify") == 2, "it is shown again")
+    change(notifications=False)
+    cli("record", "start"), cli("record", "stop")
+    time.sleep(0.3)
+    assert happened().count("notify") == 2
+
+
+@test
+def starting_at_login():
+    entry = root / "home/.config/autostart/io.github.nykouu.Kinescope.Service.desktop"
+    assert cli("login") == "Starting at login is off" and not entry.exists()
+    assert cli("login", "on") == cli("login") == "Starting at login is on"
+    assert f'Exec="{bins}/kinescope-service"' in entry.read_text()
+    subprocess.run(["desktop-file-validate", entry], check=True)
+    assert cli("login", "off") == cli("login", "off") == "Starting at login is off" and not entry.exists()
+
+
+def game(**env_):
+    p = subprocess.Popen(["sleep", "60"], env=env | env_)
+    started.append(p)
+    time.sleep(0.05)
+    return p
+
+
+@test
+def clips_go_to_the_folder_of_their_game():
+    steam = root / "home/.local/share/Steam/steamapps"
+    library = root / "home/games"
+    (library / "steamapps").mkdir(parents=True), steam.mkdir(parents=True)
+    (steam / "libraryfolders.vdf").write_text(f'"libraryfolders"\n{{\n\t"1"\n\t{{\n\t\t"path"\t\t"{library}"\n\t}}\n}}\n')
+    (library / "steamapps/appmanifest_440.acf").write_text('"AppState"\n{\n\t"appid"\t\t"440"\n\t"name"\t\t"Team Fortress 2: Classic"\n}\n')
+    tf2 = game(SteamAppId="440", SteamGameId="440")
+    cli("replay", "on"), cli("record", "start")
+    saved = pathlib.Path(cli("save").removeprefix("Saved "))
+    assert saved.parent == videos / "Replays/Team Fortress 2 Classic" and saved.exists()
+    # It counts what was played, not what runs at the end.
+    tf2.kill(), tf2.wait()
+    assert pathlib.Path(cli("record", "stop").removeprefix("Saved ")).parent == videos / "Recordings/Team Fortress 2 Classic"
+    lutris = game(LUTRIS_GAME_UUID="1", GAME_NAME="osu!")
+    cli("save")
+    assert len(files("Replays/osu!")) == 1
+    change(game_folders=False)
+    cli("save")
+    assert len([f for f in files("Replays") if f.is_file()]) == 1
+    lutris.kill(), lutris.wait()
+    change(game_folders=True), cli("save")
+    assert len([f for f in files("Replays") if f.is_file()]) == 2, "without a game it stays at the top"
+    cli("replay", "off")
+
+
+def clean():
+    for d in (fake, root / "home"):
+        subprocess.run(["rm", "-rf", d])
+        d.mkdir()
+
+
+failed = 0
+try:
+    bus("DBUS_SESSION_BUS_ADDRESS"), bus("DBUS_SYSTEM_BUS_ADDRESS")
+    l = subprocess.Popen([sys.executable, here / "fake-login.py"], env=env, stdout=subprocess.PIPE)
+    started.append(l)
+    assert l.stdout.readline() == b"ready\n"
+    only = sys.argv[2:]
+    for t in tests:
+        if only and t.__name__ not in only:
+            continue
+        clean()
+        log.write_text("")
+        n = len(started)
+        begin = time.monotonic()
+        try:
+            service()
+            time.sleep(0.1)
+            t()
+            assert "panicked" not in log.read_text(), log.read_text()
+            print(f"ok    {t.__name__} ({time.monotonic() - begin:.1f} s)")
+        except Exception as e:
+            failed += 1
+            print(f"FAIL  {t.__name__}: {type(e).__name__} {e}")
+        for p in reversed(started[n:]):
+            p.terminate()
+            p.wait(10)
+finally:
+    for p in reversed(started):
+        p.kill()
+    subprocess.run(["rm", "-rf", root])
+print(f"{failed} failed" if failed else "All passed")
+sys.exit(failed > 0)

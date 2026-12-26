@@ -1,0 +1,5 @@
+/target
+/out
+*.flatpak
+.flatpak-builder/
+__pycache__/

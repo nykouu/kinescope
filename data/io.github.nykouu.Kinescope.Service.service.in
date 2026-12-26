@@ -1,0 +1,3 @@
+[D-BUS Service]
+Name=io.github.nykouu.Kinescope.Service
+Exec=@bindir@/kinescope-service

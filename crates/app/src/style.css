@@ -1,0 +1,22 @@
+.k-card { padding: 18px; }
+.k-preset { padding: 14px; font-weight: normal; }
+.k-preset:checked { background-color: @card_bg_color; outline: 2px solid @accent_bg_color; outline-offset: -2px; }
+.k-recording { color: @error_color; }
+flowboxchild { padding: 0; }
+.k-choice button { padding-left: 10px; padding-right: 10px; }
+.k-card .pill { padding-left: 24px; padding-right: 24px; }
+.k-keys { padding: 3px 8px; border-radius: 6px; background-color: alpha(currentColor, 0.1); }
+.k-style { padding: 0; border-radius: 12px; }
+.k-style:checked { outline: 3px solid @accent_bg_color; outline-offset: 2px; }
+.k-screen { background-color: #22375f; border-radius: 12px; }
+.k-mini { background-color: #36363a; box-shadow: 0 0 0 1px alpha(white, 0.25); border-radius: 8px; }
+.k-mini-panel { min-width: 110px; min-height: 56px; }
+.k-mini-strip { min-width: 96px; min-height: 16px; margin-top: 10px; }
+.k-drag { background-color: @popover_bg_color; border-radius: 12px; }
+.k-clip { padding: 0; border-radius: 12px; }
+.k-thumb { border-radius: 12px; background-color: alpha(currentColor, 0.1); }
+.k-clip:hover .k-thumb { filter: brightness(1.08); }
+.k-length { margin: 6px; padding: 1px 6px; border-radius: 6px; background-color: rgba(0, 0, 0, 0.65); color: white; }
+.k-video { background-color: black; }
+.k-frame { border-radius: 12px; border: none; }
+.k-timeline { color: @accent_bg_color; }

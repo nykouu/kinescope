@@ -1,0 +1,11 @@
+//! What Kinescope knows about formats, settings and the recording engine.
+//! The service, the command line and the app all build on this.
+
+pub mod autostart;
+pub mod clips;
+pub mod control;
+pub mod engine;
+pub mod format;
+pub mod games;
+pub mod names;
+pub mod settings;

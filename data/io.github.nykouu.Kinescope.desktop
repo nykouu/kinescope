@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Kinescope
+GenericName=Screen Recorder
+Comment=Record the screen and save replays
+Exec=kinescope
+Icon=io.github.nykouu.Kinescope
+Categories=AudioVideo;Recorder;GTK;
+Keywords=screen;record;replay;clip;stream;capture;video;
+StartupNotify=true

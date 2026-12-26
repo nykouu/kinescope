@@ -1,0 +1,28 @@
+[package]
+name = "kinescope"
+description = "Record the screen and save replays"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "kinescope"
+path = "src/main.rs"
+
+[[bin]]
+name = "kinescope-overlay"
+path = "src/overlay.rs"
+
+[features]
+# Puts the overlay above full screen apps. Needs gtk4-layer-shell, and a desktop that has the protocol.
+layer-shell = ["dep:gtk4-layer-shell"]
+
+[dependencies]
+adw = { version = "0.9", package = "libadwaita", features = ["v1_5"] }
+gtk = { version = "0.11", package = "gtk4", features = ["v4_12"] }
+gtk4-layer-shell = { version = "0.9", optional = true }
+kinescope-core = { path = "../core" }
+serde_json = "1"
+
+[build-dependencies]
+glib-build-tools = "0.22"

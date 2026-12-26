@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.nykouu.Kinescope</id>
+  <name>Kinescope</name>
+  <summary>Record the screen and save replays</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <developer id="io.github.nykouu"><name>nykouu</name></developer>
+  <description>
+    <p>Kinescope records the screen with little work for the graphics card, and keeps the last moments ready to save. It remembers which screen to record and goes on after the computer was asleep.</p>
+  </description>
+  <launchable type="desktop-id">io.github.nykouu.Kinescope.desktop</launchable>
+  <url type="homepage">https://github.com/nykouu/kinescope</url>
+  <content_rating type="oars-1.1"/>
+</component>

@@ -1,0 +1,110 @@
+# Kinescope
+
+Record the screen and save replays. Built on
+[GPU Screen Recorder](https://git.dec05eba.com/gpu-screen-recorder/about/), with
+a GTK 4 and libadwaita interface.
+
+Early version: recording, replay, the overlay, shortcuts, the gallery and trimming
+work. Still to come: streaming.
+
+## Try it
+
+Needs Rust, GTK 4.12, libadwaita 1.5, and the libraries that `engine/build.sh`
+lists if they are missing. The gallery and trimming use the `ffmpeg` and `ffprobe`
+programs. To play clips in the trim editor, GTK's GStreamer module and the GStreamer
+plugins for the format are needed (`gst-plugins-good`, `gst-plugins-bad` and
+`gst-libav` on Arch). Without them it shows single pictures, and trimming still works.
+
+```bash
+engine/build.sh                # the recording engine, to ~/.local/lib/kinescope
+scripts/install-local.sh       # the app, to ~/.local
+scripts/install-local.sh --remove
+
+kinescope-cli doctor           # is everything there?
+kinescope-cli record           # start, and the same again to stop
+kinescope-cli replay on
+kinescope-cli save 30          # the last 30 seconds
+kinescope-cli format editing   # AV1 and PCM in MP4
+kinescope-cli help
+```
+
+The desktop asks once which screen to record. `kinescope-cli choose-screen` lets
+it ask again. For shortcuts, bind these commands in the desktop's settings.
+
+Settings are in `~/.config/kinescope/settings.json`.
+
+### Recording a display by name
+
+`kinescope-cli source DP-1` records a display without asking the desktop. The
+engine's helper has to be allowed to read displays, or it asks for the password
+every time:
+
+```bash
+sudo setcap cap_sys_admin+ep ~/.local/lib/kinescope/gsr-kms-server
+```
+
+## Overlay and shortcuts
+
+`kinescope-cli overlay` opens the overlay, and closes it again. It is either a panel
+in the middle of the screen or a slim strip at the top. With
+[gtk4-layer-shell](https://github.com/wmww/gtk4-layer-shell) installed while building,
+it lies above full screen apps on desktops with the layer shell protocol (KDE Plasma,
+Hyprland, Sway and others). Elsewhere, such as on GNOME, it is an ordinary window.
+
+Shortcuts are set up through the desktop's portal. The suggestions are Alt+Z for the
+overlay, Alt+F9 to record, Alt+F8 to pause and Alt+F10 to save the replay. They are off
+until switched on, on the Overlay page. On desktops without that portal, bind these
+commands in their own settings: `kinescope-cli overlay`, `record`, `pause` and `save`.
+
+`kinescope-cli login on` starts the service at login, so replay is always there.
+
+## Gallery and trimming
+
+New clips go into a folder for the game that was running, inside the usual folders.
+Kinescope knows games started by Steam, Lutris and Heroic. For others, choose the game
+in the clip's menu, or move the file to a folder with the game's name: the folders are
+all there is, without a database. It can be switched off under Folders.
+
+The trim editor saves the chosen part as a new clip and never changes the original.
+*Fast* copies the picture as it is, so it can only start at a key frame, usually up to two
+seconds earlier. *Exact* encodes it again, on an NVIDIA card if there is one. Audio tracks
+can be left out, put in another order, renamed, or mixed into one.
+
+## Sleep
+
+The service holds sleep back for a moment, finishes the files, and starts again
+after waking: replay from the beginning, a recording in a new file. It tries for
+about a minute, as displays can take a while to come back.
+
+With an NVIDIA card the driver has to keep video memory during sleep.
+`kinescope-cli doctor` says whether it does.
+
+## The engine
+
+`engine/build.sh` builds GPU Screen Recorder with `engine/kinescope.patch`:
+
+- PCM (16 and 24-bit), FLAC and AC-3 audio
+- Mixing several sources into one track works with those formats
+- Recording only audio no longer crashes
+
+An installed GPU Screen Recorder is left alone, and is used if Kinescope's own
+is missing, without the formats above.
+
+Recording and replay each run an engine of their own. That way a recording can
+be paused and can use other settings, for some more work for the graphics card
+while both run.
+
+## How it is put together
+
+| | |
+|---|---|
+| `crates/core` | Formats, settings, and control of the engine |
+| `crates/service` | Runs the engines, handles sleep, and offers all of it on D-Bus as `io.github.nykouu.Kinescope.Service` |
+| `crates/cli` | `kinescope-cli` |
+| `crates/app` | The window. Closing it stops nothing |
+| `engine` | The patch for GPU Screen Recorder and its build script |
+| `tests/service.py` | Tests the service with a stand-in engine and login manager |
+
+## License
+
+GPL-3.0-or-later. GPU Screen Recorder is GPL-3.0-only, by dec05eba.

@@ -1,0 +1,254 @@
+use crate::app::App;
+use crate::widgets::{group, page};
+use adw::prelude::*;
+use gtk::glib;
+use kinescope_core::engine;
+use kinescope_core::format::Preset;
+use kinescope_core::settings::Source;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::time::Duration;
+
+pub fn build(app: &App) -> gtk::Widget {
+    page(&[recording(app).upcast_ref(), replay(app).upcast_ref(), what(app).upcast_ref()]).upcast()
+}
+
+fn card(title: &str) -> (gtk::Box, gtk::Label, gtk::Label) {
+    let card = gtk::Box::builder().css_classes(["card", "k-card"]).spacing(12).build();
+    let text = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(3).hexpand(true).valign(gtk::Align::Center).build();
+    let title = gtk::Label::builder().label(title).css_classes(["title-2", "numeric"]).xalign(0.0).build();
+    let note = gtk::Label::builder().css_classes(["dim-label"]).xalign(0.0).wrap(true).build();
+    text.append(&title);
+    text.append(&note);
+    card.append(&text);
+    (card, title, note)
+}
+
+fn button(label: &str, class: &str) -> gtk::Button {
+    let b = gtk::Button::builder().label(label).valign(gtk::Align::Center).css_classes(["pill"]).build();
+    if !class.is_empty() {
+        b.add_css_class(class);
+    }
+    b
+}
+
+fn recording(app: &App) -> gtk::Box {
+    let (card, title, note) = card("Recording");
+    let pause = button("Pause", "");
+    let main = button("Start Recording", "suggested-action");
+    card.append(&pause);
+    card.append(&main);
+
+    let a = app.clone();
+    main.connect_clicked(move |_| {
+        let start = a.recording() == "off";
+        a.run(move |c| async move {
+            if start {
+                c.start_recording().await
+            } else {
+                c.stop_recording().await
+            }
+        });
+    });
+    let a = app.clone();
+    pause.connect_clicked(move |_| {
+        let pause = a.recording() != "paused";
+        a.run(move |c| async move { c.set_paused(pause).await });
+    });
+
+    let last = Rc::new(RefCell::new(String::new()));
+    app.watch(move |app| {
+        let state = app.recording();
+        if *last.borrow() == state && !state.is_empty() {
+            return;
+        }
+        let (on, paused) = (state == "on", state == "paused");
+        pause.set_visible(on || paused);
+        pause.set_label(if paused { "Resume" } else { "Pause" });
+        main.set_sensitive(!state.is_empty());
+        main.set_label(if state == "off" || state.is_empty() {
+            "Start Recording"
+        } else if state == "starting" {
+            "Cancel"
+        } else {
+            "Stop"
+        });
+        let idle = state == "off" || state.is_empty();
+        for (class, set) in [("suggested-action", idle), ("destructive-action", on || paused || state == "waiting")] {
+            if set {
+                main.add_css_class(class)
+            } else {
+                main.remove_css_class(class)
+            }
+        }
+        if on {
+            title.add_css_class("k-recording")
+        } else {
+            title.remove_css_class("k-recording")
+        }
+        if idle || state == "starting" {
+            title.set_label("Recording");
+        }
+        note.set_label(match state.as_str() {
+            "off" => "Ready",
+            "starting" => "Waiting for a screen to be chosen",
+            "on" => "Recording",
+            "paused" => "Paused",
+            "waiting" => "Interrupted, starting again soon",
+            _ => "The background service is not running",
+        });
+        *last.borrow_mut() = state;
+        // Follows the time until the state changes.
+        if on || paused {
+            let (app, title, note, last) = (app.clone(), title.clone(), note.clone(), last.clone());
+            let mine = last.borrow().clone();
+            glib::spawn_future_local(async move {
+                if let Some(text) = match app.client() {
+                    Some(c) => c.note("recording").await.ok(),
+                    None => None,
+                }
+                .filter(|t| !t.is_empty())
+                {
+                    if mine == "on" {
+                        note.set_label(&text)
+                    }
+                }
+                while *last.borrow() == mine {
+                    let Some(client) = app.client() else { break };
+                    if let Ok(t) = client.elapsed().await {
+                        if *last.borrow() == mine {
+                            title.set_label(&format!("{}:{:02}:{:02}", t / 3600, t / 60 % 60, t % 60));
+                        }
+                    }
+                    glib::timeout_future(Duration::from_millis(500)).await;
+                }
+            });
+        }
+    });
+    card
+}
+
+fn replay(app: &App) -> gtk::Box {
+    let (card, title, note) = card("Instant Replay");
+    title.set_css_classes(&["title-4"]);
+    let save = button("Save Replay", "");
+    save.remove_css_class("pill");
+    let switch = gtk::Switch::builder().valign(gtk::Align::Center).build();
+    switch.update_property(&[gtk::accessible::Property::Label("Instant Replay")]);
+    card.append(&save);
+    card.append(&switch);
+    let a = app.clone();
+    save.connect_clicked(move |_| a.run(|c| async move { c.save_replay(0).await }));
+    connect_replay_switch(app, &switch);
+    app.watch(move |app| {
+        let state = app.replay();
+        save.set_sensitive(state == "on");
+        let text = match state.as_str() {
+            "on" => format!("The last {} are ready", length(app.settings().replay.seconds)),
+            "starting" => "Waiting for a screen to be chosen".into(),
+            "waiting" => "Interrupted, starting again soon".into(),
+            _ => "Keeps the last moments, ready to save".into(),
+        };
+        note.set_label(&text);
+    });
+    card
+}
+
+/// Also used on the replay page.
+pub fn connect_replay_switch(app: &App, switch: &gtk::Switch) {
+    let a = app.clone();
+    switch.connect_active_notify(move |s| {
+        if !a.is_updating() {
+            let on = s.is_active();
+            a.run(move |c| async move { c.set_replay(on).await });
+        }
+    });
+    let s = switch.clone();
+    app.watch(move |app| {
+        let state = app.replay();
+        s.set_sensitive(!state.is_empty());
+        s.set_active(!matches!(state.as_str(), "" | "off"));
+    });
+}
+
+pub fn length(seconds: u32) -> String {
+    match seconds {
+        60 => "1 minute".into(),
+        s if s % 60 == 0 => format!("{} minutes", s / 60),
+        s => format!("{s} seconds"),
+    }
+}
+
+fn what(app: &App) -> adw::PreferencesGroup {
+    let group = group("");
+
+    // The displays come from the engine, which takes a moment.
+    let names = gtk::StringList::new(&["Ask the Desktop Once"]);
+    let screen = adw::ComboRow::builder().title("Screen").model(&names).build();
+    let again = gtk::Button::builder().icon_name("view-refresh-symbolic").css_classes(["flat"]).valign(gtk::Align::Center).tooltip_text("Choose Again").build();
+    screen.add_suffix(&again);
+    let ready = Rc::new(Cell::new(false));
+    let (a, n, r) = (app.clone(), names.clone(), ready.clone());
+    screen.connect_selected_notify(move |row| {
+        if !r.get() || a.is_updating() {
+            return;
+        }
+        let i = row.selected();
+        let Some(name) = n.string(i) else { return };
+        a.change(|s| s.source = if i == 0 { Source::Ask } else { Source::Display { name: name.split(',').next().unwrap_or_default().into() } });
+    });
+    let a = app.clone();
+    again.connect_clicked(move |_| {
+        a.run(|c| async move { c.choose_screen().await });
+        a.toast("The desktop asks again with the next recording");
+    });
+    let show = {
+        let (screen, names, again, ready) = (screen.clone(), names.clone(), again.clone(), ready.clone());
+        move |app: &App| {
+            let source = app.settings().source;
+            again.set_visible(source == Source::Ask);
+            screen.set_subtitle(match &source {
+                Source::Ask => "The choice is remembered",
+                Source::Display { .. } => "Recorded without asking",
+                Source::Area { .. } => "An area from the settings file",
+            });
+            if !ready.get() {
+                return;
+            }
+            let wanted = match &source {
+                Source::Display { name } => (1..names.n_items())
+                    .find(|i| names.string(*i).is_some_and(|t| t.split(',').next() == Some(name.as_str())))
+                    .unwrap_or(gtk::INVALID_LIST_POSITION),
+                Source::Ask => 0,
+                Source::Area { .. } => gtk::INVALID_LIST_POSITION,
+            };
+            screen.set_selected(wanted);
+        }
+    };
+    app.watch(show);
+    let a = app.clone();
+    glib::spawn_future_local(async move {
+        let displays = gtk::gio::spawn_blocking(|| engine::find().map(|e| engine::displays(&e)).unwrap_or_default()).await.unwrap_or_default();
+        a.quietly(|| displays.iter().for_each(|(name, size)| names.append(&format!("{name}, {}", size.replace('x', "×")))));
+        ready.set(true);
+        a.refresh();
+    });
+    group.add(&screen);
+
+    let labels: Vec<&str> = Preset::ALL.iter().map(|p| p.label()).chain(["Custom"]).collect();
+    let format = adw::ComboRow::builder().title("Format").model(&gtk::StringList::new(&labels)).build();
+    let a = app.clone();
+    format.connect_selected_notify(move |row| {
+        if let Some(p) = Preset::ALL.get(row.selected() as usize) {
+            a.change(|s| s.format = p.format());
+        }
+    });
+    let f = format.clone();
+    app.watch(move |app| {
+        let s = app.settings();
+        f.set_subtitle(&format!("{} at {} fps", s.format.summary(), s.fps));
+        f.set_selected(Preset::ALL.iter().position(|p| Some(*p) == s.format.preset()).unwrap_or(Preset::ALL.len()) as u32);
+    });
+    group.add(&format);
+    group
+}

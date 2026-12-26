@@ -1,0 +1,263 @@
+diff --git a/include/defs.h b/include/defs.h
+index 9623f18..7e03c9a 100644
+--- a/include/defs.h
++++ b/include/defs.h
+@@ -79,6 +79,9 @@ typedef enum {
+     GSR_AUDIO_CODEC_OPUS,
+     GSR_AUDIO_CODEC_FLAC,
+     GSR_AUDIO_CODEC_MP3,
++    GSR_AUDIO_CODEC_AC3,
++    GSR_AUDIO_CODEC_PCM_S16,
++    GSR_AUDIO_CODEC_PCM_S24,
+ } gsr_audio_codec;
+ 
+ typedef enum {
+diff --git a/src/args_parser.c b/src/args_parser.c
+index 1f49458..d9824a7 100644
+--- a/src/args_parser.c
++++ b/src/args_parser.c
+@@ -43,6 +43,9 @@ static const ArgEnum audio_codec_enums[] = {
+     { .name = "aac",  .value = GSR_AUDIO_CODEC_AAC  },
+     { .name = "flac", .value = GSR_AUDIO_CODEC_FLAC },
+     { .name = "mp3",  .value = GSR_AUDIO_CODEC_MP3  },
++    { .name = "ac3",  .value = GSR_AUDIO_CODEC_AC3  },
++    { .name = "pcm_s16", .value = GSR_AUDIO_CODEC_PCM_S16 },
++    { .name = "pcm_s24", .value = GSR_AUDIO_CODEC_PCM_S24 },
+ };
+ 
+ static const ArgEnum video_encoder_enums[] = {
+@@ -202,7 +205,7 @@ static void usage(void) {
+     const char *program_name = inside_flatpak ? "flatpak run --command=gpu-screen-recorder com.dec05eba.gpu_screen_recorder" : "gpu-screen-recorder";
+     printf("usage: %s [-w <window_id|monitor|focused|portal|region|v4l2_device_path>] [-c <container_format>] [-s WxH] [-region WxH+X+Y] [-f <fps>] [-a <audio_input>] "
+            "[-q <quality>] [-r <replay_buffer_size_sec>] [-replay-storage ram|disk] [-restart-replay-on-save yes|no] "
+-           "[-k h264|hevc|av1|vp8|vp9|hevc_hdr|av1_hdr|hevc_10bit|av1_10bit] [-ac aac|opus|flac|mp3] [-ab <bitrate>] [-fm cfr|vfr|content] "
++           "[-k h264|hevc|av1|vp8|vp9|hevc_hdr|av1_hdr|hevc_10bit|av1_10bit] [-ac aac|opus|flac|mp3|ac3|pcm_s16|pcm_s24] [-ab <bitrate>] [-fm cfr|vfr|content] "
+            "[-bm auto|qp|vbr|cbr] [-cr limited|full] [-pixfmt yuv420|yuv444] [-tune performance|quality] [-df yes|no] [-sc <script_path>] [-p <plugin_path>] "
+            "[-cursor yes|no] [-keyint <value>] [-restore-portal-session yes|no] [-portal-session-token-filepath filepath] [-encoder gpu|cpu] "
+            "[-fallback-cpu-encoding yes|no] [-o <output_file>] [-ro <output_directory>] [-ffmpeg-opts <options>] [-ffmpeg-video-opts <options>] [-ffmpeg-audio-opts <options>] "
+@@ -304,11 +307,6 @@ static bool args_parser_set_values(args_parser *self) {
+         gsr_log(GSR_LOG_LEVEL_INFO, "the overclock option (-oc) is deprecated and no longer has any effect as it's no longer needed (on GPUs that are 12 years old or younger)");
+     }
+ 
+-    if(self->settings.audio_codec == GSR_AUDIO_CODEC_FLAC) {
+-        gsr_log(GSR_LOG_LEVEL_WARNING, "flac audio codec is temporary disabled, using opus audio codec instead");
+-        self->settings.audio_codec = GSR_AUDIO_CODEC_OPUS;
+-    }
+-
+     self->settings.portal_session_token_filepath = args_get_value_by_key(self->args, NUM_ARGS, "-portal-session-token-filepath");
+     if(self->settings.portal_session_token_filepath) {
+         int len = strlen(self->settings.portal_session_token_filepath);
+diff --git a/src/defs.c b/src/defs.c
+index 43d8199..c0ece6e 100644
+--- a/src/defs.c
++++ b/src/defs.c
+@@ -115,6 +115,9 @@ const char* audio_codec_get_name(gsr_audio_codec audio_codec) {
+         case GSR_AUDIO_CODEC_OPUS: return "opus";
+         case GSR_AUDIO_CODEC_FLAC: return "flac";
+         case GSR_AUDIO_CODEC_MP3:  return "mp3";
++        case GSR_AUDIO_CODEC_AC3:  return "ac3";
++        case GSR_AUDIO_CODEC_PCM_S16: return "pcm_s16";
++        case GSR_AUDIO_CODEC_PCM_S24: return "pcm_s24";
+     }
+     assert(false);
+     return "";
+diff --git a/src/recorder/audio_capture.c b/src/recorder/audio_capture.c
+index 378d593..b2fdedd 100644
+--- a/src/recorder/audio_capture.c
++++ b/src/recorder/audio_capture.c
+@@ -124,8 +124,17 @@ int gsr_audio_init_filter_graph(AVCodecContext *audio_codec_context, AVFilterGra
+         if (err >= 0)
+             err = avfilter_link(src_ctx, 0, mix_ctx, i);
+     }
+-    if (err >= 0)
+-        err = avfilter_link(mix_ctx, 0, abuffersink_ctx, 0);
++    /* amix outputs float audio, which has to be converted back to what the audio encoder expects */
++    if (err >= 0) {
++        AVFilterContext *format_ctx = NULL;
++        char format_args[64];
++        snprintf(format_args, sizeof(format_args), "sample_fmts=%s", av_get_sample_fmt_name(audio_codec_context->sample_fmt));
++        err = avfilter_graph_create_filter(&format_ctx, avfilter_get_by_name("aformat"), "aformat", format_args, NULL, filter_graph);
++        if (err >= 0)
++            err = avfilter_link(mix_ctx, 0, format_ctx, 0);
++        if (err >= 0)
++            err = avfilter_link(format_ctx, 0, abuffersink_ctx, 0);
++    }
+     if (err < 0) {
+         av_log(NULL, AV_LOG_ERROR, "Error connecting filters\n");
+         goto fail;
+diff --git a/src/recorder/audio_codec.c b/src/recorder/audio_codec.c
+index 8b870b8..9b92214 100644
+--- a/src/recorder/audio_codec.c
++++ b/src/recorder/audio_codec.c
+@@ -7,12 +7,18 @@
+ 
+ #include <libavutil/opt.h>
+ 
++#define GSR_PCM_FRAME_SIZE 1024
++#define GSR_FLAC_FRAME_SIZE 2048
++
+ enum AVCodecID audio_codec_get_id(gsr_audio_codec audio_codec) {
+     switch(audio_codec) {
+         case GSR_AUDIO_CODEC_AAC:  return AV_CODEC_ID_AAC;
+         case GSR_AUDIO_CODEC_OPUS: return AV_CODEC_ID_OPUS;
+         case GSR_AUDIO_CODEC_FLAC: return AV_CODEC_ID_FLAC;
+         case GSR_AUDIO_CODEC_MP3:  return AV_CODEC_ID_MP3;
++        case GSR_AUDIO_CODEC_AC3:  return AV_CODEC_ID_AC3;
++        case GSR_AUDIO_CODEC_PCM_S16: return AV_CODEC_ID_PCM_S16LE;
++        case GSR_AUDIO_CODEC_PCM_S24: return AV_CODEC_ID_PCM_S24LE;
+     }
+     assert(false);
+     return AV_CODEC_ID_AAC;
+@@ -75,9 +81,16 @@ enum AVSampleFormat audio_codec_get_sample_format(AVCodecContext *audio_codec_co
+         case GSR_AUDIO_CODEC_FLAC: {
+             return AV_SAMPLE_FMT_S32;
+         }
+-        case GSR_AUDIO_CODEC_MP3: {
++        case GSR_AUDIO_CODEC_MP3:
++        case GSR_AUDIO_CODEC_AC3: {
+             return AV_SAMPLE_FMT_FLTP;
+         }
++        case GSR_AUDIO_CODEC_PCM_S16: {
++            return AV_SAMPLE_FMT_S16;
++        }
++        case GSR_AUDIO_CODEC_PCM_S24: {
++            return AV_SAMPLE_FMT_S32;
++        }
+     }
+     assert(false);
+     return AV_SAMPLE_FMT_FLTP;
+@@ -89,6 +102,9 @@ int64_t audio_codec_get_get_bitrate(gsr_audio_codec audio_codec) {
+         case GSR_AUDIO_CODEC_OPUS: return 128000;
+         case GSR_AUDIO_CODEC_FLAC: return 128000;
+         case GSR_AUDIO_CODEC_MP3:  return 192000;
++        case GSR_AUDIO_CODEC_AC3:  return 256000;
++        case GSR_AUDIO_CODEC_PCM_S16:
++        case GSR_AUDIO_CODEC_PCM_S24: return 0; /* Uncompressed */
+     }
+     assert(false);
+     return 128000;
+@@ -146,6 +162,10 @@ AVCodecContext* create_audio_codec_context(int fps, gsr_audio_codec audio_codec,
+     codec_context->time_base.num = 1;
+     codec_context->time_base.den = codec_context->sample_rate;
+     codec_context->thread_count = 1;
++    if(audio_codec == GSR_AUDIO_CODEC_FLAC) {
++        codec_context->bits_per_raw_sample = 24;
++        codec_context->frame_size = audio_codec_get_frame_size(audio_codec);
++    }
+     codec_context->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
+ 
+     return codec_context;
+@@ -165,6 +185,10 @@ bool open_audio(AVCodecContext *audio_codec_context, const char *ffmpeg_audio_op
+         return false;
+     }
+ 
++    /* PCM encoders accept any number of samples and leave this at 0, but everything here works with frames of a fixed size */
++    if(audio_codec_context->frame_size == 0)
++        audio_codec_context->frame_size = GSR_PCM_FRAME_SIZE;
++
+     return true;
+ }
+ 
+@@ -204,9 +228,11 @@ double audio_codec_get_desired_delay(gsr_audio_codec audio_codec, int fps) {
+         case GSR_AUDIO_CODEC_AAC:
+             return fmax(0.0, (base + 0.008) * 2.0 - fps_inv);
+         case GSR_AUDIO_CODEC_FLAC:
+-            // TODO: Test
++        case GSR_AUDIO_CODEC_PCM_S16:
++        case GSR_AUDIO_CODEC_PCM_S24:
+             return fmax(0.0, base - fps_inv);
+         case GSR_AUDIO_CODEC_MP3:
++        case GSR_AUDIO_CODEC_AC3:
+             return fmax(0.0, (base + 0.008) * 2.0 - fps_inv);
+     }
+     assert(false);
+@@ -217,10 +243,11 @@ int audio_codec_get_frame_size(gsr_audio_codec audio_codec) {
+     switch(audio_codec) {
+         case GSR_AUDIO_CODEC_AAC: return 1024;
+         case GSR_AUDIO_CODEC_OPUS: return 960;
+-        case GSR_AUDIO_CODEC_FLAC:
+-            assert(false);
+-            return 1024;
++        case GSR_AUDIO_CODEC_FLAC: return GSR_FLAC_FRAME_SIZE;
+         case GSR_AUDIO_CODEC_MP3: return 1152;
++        case GSR_AUDIO_CODEC_AC3: return 1536;
++        case GSR_AUDIO_CODEC_PCM_S16:
++        case GSR_AUDIO_CODEC_PCM_S24: return GSR_PCM_FRAME_SIZE;
+     }
+     assert(false);
+     return 1024;
+diff --git a/src/recorder/codec_select.c b/src/recorder/codec_select.c
+index 4e36e39..ea0f483 100644
+--- a/src/recorder/codec_select.c
++++ b/src/recorder/codec_select.c
+@@ -200,10 +200,22 @@ gsr_audio_codec select_audio_codec_with_fallback(gsr_audio_codec audio_codec, co
+                 } else if(strcmp(file_extension, "mp4") != 0 && strcmp(file_extension, "mkv") != 0) {
+                     audio_codec = GSR_AUDIO_CODEC_AAC;
+                     reason = "the flac audio codec is only supported by .mp4 and .mkv files";
+-                } else if(uses_amix) {
+-                    // TODO: remove this? is it true anymore?
++                }
++                break;
++            }
++            case GSR_AUDIO_CODEC_AC3:
++            case GSR_AUDIO_CODEC_PCM_S16:
++            case GSR_AUDIO_CODEC_PCM_S24: {
++                const bool is_ts = strcmp(file_extension, "ts") == 0;
++                if(strcmp(file_extension, "webm") == 0) {
+                     audio_codec = GSR_AUDIO_CODEC_OPUS;
+-                    reason = "the flac audio codec is not supported when mixing audio sources";
++                    reason = ".webm files only support the opus audio codec";
++                } else if(strcmp(file_extension, "whip") == 0) {
++                    audio_codec = GSR_AUDIO_CODEC_OPUS;
++                    reason = "whip (webrtc) only supports the opus audio codec";
++                } else if(strcmp(file_extension, "mp4") != 0 && strcmp(file_extension, "mov") != 0 && strcmp(file_extension, "mkv") != 0 && !(is_ts && audio_codec == GSR_AUDIO_CODEC_AC3)) {
++                    audio_codec = GSR_AUDIO_CODEC_AAC;
++                    reason = "the ac3 and pcm audio codecs are only supported by .mp4, .mov and .mkv files";
+                 }
+                 break;
+             }
+diff --git a/src/recorder/muxer.c b/src/recorder/muxer.c
+index 73cecc1..0aff630 100644
+--- a/src/recorder/muxer.c
++++ b/src/recorder/muxer.c
+@@ -107,6 +107,10 @@ void set_format_context_options(AVFormatContext *av_format_context) {
+ }
+ 
+ void add_video_encoding_metadata(AVFormatContext *av_format_context, const AVCodecContext *video_codec_context, const gsr_recorder_settings *settings) {
++    /* There is no video when only audio is recorded */
++    if(!video_codec_context)
++        return;
++
+     if(settings->exclude_metadata)
+         return;
+ 
+@@ -196,8 +200,11 @@ bool gsr_recording_output_start(gsr_recording_output *self, const char *filename
+             return false;
+         }
+ 
+-        if(audio_track->name[0] != '\0' && !settings->exclude_metadata)
++        if(audio_track->name[0] != '\0' && !settings->exclude_metadata) {
+             av_dict_set(&audio_stream->metadata, "title", audio_track->name, 0);
++            /* FFmpeg drops the title in mp4 files, but not this */
++            av_dict_set(&audio_stream->metadata, "handler_name", audio_track->name, 0);
++        }
+         avcodec_parameters_from_context(audio_stream->codecpar, audio_track->codec_context);
+ 
+         self->audio_streams[i].audio_track = audio_track;
+diff --git a/src/recorder/recorder.c b/src/recorder/recorder.c
+index b2422ca..6e1d337 100644
+--- a/src/recorder/recorder.c
++++ b/src/recorder/recorder.c
+@@ -334,8 +334,11 @@ static int recorder_setup_audio_track(gsr_recorder *self, const gsr_merged_audio
+     }
+ 
+     snprintf(audio_track->name, sizeof(audio_track->name), "%s", merged_audio_inputs->track_name);
+-    if(audio_stream && audio_track->name[0] != '\0' && !self->settings.exclude_metadata)
++    if(audio_stream && audio_track->name[0] != '\0' && !self->settings.exclude_metadata) {
+         av_dict_set(&audio_stream->metadata, "title", audio_track->name, 0);
++        /* FFmpeg drops the title in mp4 files, but not this */
++        av_dict_set(&audio_stream->metadata, "handler_name", audio_track->name, 0);
++    }
+ 
+     if(!open_audio(audio_track->codec_context, self->settings.ffmpeg_audio_opts))
+         return GSR_ERROR_GENERIC;
