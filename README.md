@@ -32,7 +32,8 @@ The desktop asks once which screen to record. `kinescope-cli choose-screen` lets
 it ask again. For shortcuts, bind these commands in the desktop's settings.
 
 Settings are in `~/.config/kinescope/settings.json`. Under General they can be exported,
-imported and reset. Ctrl+? shows the keys that work in the window.
+imported and reset. Ctrl+? shows the keys that work in the windows, and on the
+Shortcuts page they can be changed.
 
 ### Recording a display by name, or an area
 
@@ -57,7 +58,8 @@ Hyprland, Sway and others). Elsewhere, such as on GNOME, it is an ordinary windo
 
 Shortcuts are set up through the desktop's portal. The suggestions are Alt+Z for the
 overlay, Alt+F9 to record, Alt+F8 to pause, Alt+F10 to save the replay, Alt+F7 for a
-screenshot and Alt+F6 to mute the microphone. They are off until switched on, on the Overlay page of the settings. On desktops without that portal, bind these
+screenshot and Alt+F6 to mute the microphone. They are off until switched on, on the Shortcuts
+page of the settings, and the desktop decides about the keys. On desktops without that portal, bind these
 commands in their own settings: `kinescope-cli overlay`, `record`, `pause`, `save`, `screenshot` and `mic`.
 
 `kinescope-cli tray on` shows an icon in the tray, with a red dot while something is

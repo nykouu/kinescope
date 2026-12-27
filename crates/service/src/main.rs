@@ -81,6 +81,10 @@ async fn serve() -> Result<(), String> {
         shortcuts_on,
         tray: tray_tx,
         shortcuts: Mutex::default(),
+        configure: Arc::new({
+            let (tx, rx) = mpsc::channel(1);
+            (tx, tokio::sync::Mutex::new(rx))
+        }),
         watched: Default::default(),
     };
     let bus = async { zbus::connection::Builder::session()?.serve_at(bus::PATH, service)?.build().await }

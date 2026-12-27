@@ -9,6 +9,7 @@ mod folders;
 mod format_page;
 mod gallery_page;
 mod games_page;
+mod keys_page;
 mod overlay_page;
 mod record_page;
 mod replay_page;

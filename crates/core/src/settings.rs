@@ -3,6 +3,7 @@
 use crate::format::Format;
 use crate::stream::Stream;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::{env, fs, io};
 
@@ -183,6 +184,8 @@ pub struct Settings {
     pub overlay: Overlay,
     /// Shortcuts that work in every app. Off until asked for, as the desktop may show a question about it.
     pub shortcuts: bool,
+    /// Other keys in the windows, by what they do. Several are separated by spaces, and none at all is possible too.
+    pub keys: BTreeMap<String, String>,
     pub notifications: bool,
     /// An icon in the desktop's tray, with a red dot while something is captured
     pub tray: bool,
@@ -217,6 +220,7 @@ impl Default for Settings {
             picture: Picture::default(),
             overlay: Overlay::default(),
             shortcuts: false,
+            keys: BTreeMap::new(),
             notifications: true,
             tray: false,
             game_folders: true,

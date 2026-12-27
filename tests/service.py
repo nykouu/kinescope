@@ -312,6 +312,9 @@ def shortcuts():
     wait(lambda: state("Recording") == "on", "it goes on")
     press("record")
     wait(lambda: state("Recording") == "off" and len(files("Recordings")) == 1, "it is saved")
+    configure = lambda: "true" in ask("io.github.nykouu.Kinescope.Service1.ConfigureShortcuts")
+    assert configure() and "configure" in happened()
+    wait(lambda: keys() == {"save": "Ctrl+F1"}, "other keys")
     # A problem is told, as there is nobody to answer to.
     press("save")
     wait(lambda: "not running" in happened(), "it says why")
@@ -320,6 +323,7 @@ def shortcuts():
     cli("replay", "off")
     change(shortcuts=False)
     wait(lambda: keys() is None, "they are gone")
+    assert not configure()
     press("record")
     time.sleep(0.3)
     assert state("Recording") == "off"
@@ -329,8 +333,10 @@ def shortcuts():
 def shortcuts_with_a_very_quick_desktop():
     desktop()
     (fake / "quick").touch()
+    (fake / "old").touch()
     change(shortcuts=True)
     wait(keys, "they are set up")
+    assert "false" in ask("io.github.nykouu.Kinescope.Service1.ConfigureShortcuts"), "this one has no dialog"
 
 
 @test

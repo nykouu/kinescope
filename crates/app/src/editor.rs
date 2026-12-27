@@ -3,6 +3,7 @@
 use crate::app::App;
 use crate::crop;
 use crate::gallery_page::clock;
+use crate::shortcuts;
 use crate::timeline::{self, Happened, Place, Timeline};
 use crate::tracks::{Edit as Asked, Item, Tracks};
 use crate::widgets::{group, row, Choice};
@@ -169,7 +170,7 @@ impl Editor {
             sound_turn: Cell::default(),
             play_turn: Cell::default(),
             starting: Cell::default(),
-            play: button("media-playback-start-symbolic", "Play (Space)"),
+            play: button("media-playback-start-symbolic", &shortcuts::hint("Play", "play")),
             time: gtk::Label::builder().css_classes(["numeric"]).build(),
             keeping: gtk::Label::builder().css_classes(["numeric", "dim-label"]).ellipsize(gtk::pango::EllipsizeMode::End).hexpand(true).build(),
             note: gtk::Label::builder().css_classes(["caption", "dim-label"]).wrap(true).xalign(0.0).build(),
@@ -264,8 +265,10 @@ impl Editor {
     /// The buttons between the picture and the timeline
     fn tools(&self) -> (gtk::Box, Vec<gtk::Widget>) {
         let line = gtk::Box::builder().spacing(6).margin_end(12).build();
-        let add = |icon: &str, name: &str, f: fn(&Editor)| {
+        let named: RefCell<Vec<(gtk::Button, &str, &str)>> = RefCell::default();
+        let add = |icon: &str, name: &'static str, id: &'static str, f: fn(&Editor)| {
             let (b, me) = (button(icon, name), self.clone());
+            named.borrow_mut().push((b.clone(), name, id));
             b.connect_clicked(move |_| f(&me));
             line.append(&b);
             b
@@ -280,25 +283,27 @@ impl Editor {
         self.play.connect_clicked(move |_| me.toggle());
         line.append(&self.time);
         let mut extra = vec![gap()];
-        add("edit-cut-symbolic", "Split Here (S)", Editor::split);
-        let remove = add("user-trash-symbolic", "Remove This Part (Delete)", Editor::remove);
+        add("edit-cut-symbolic", "Split Here", "split", Editor::split);
+        let remove = add("user-trash-symbolic", "Remove This Part", "remove", Editor::remove);
         extra.push(gap());
-        extra.push(add("go-first-symbolic", "Start Here (I)", |e| e.trim(true)).upcast());
-        extra.push(add("go-last-symbolic", "End Here (O)", |e| e.trim(false)).upcast());
+        extra.push(add("go-first-symbolic", "Start Here", "start", |e| e.trim(true)).upcast());
+        extra.push(add("go-last-symbolic", "End Here", "end", |e| e.trim(false)).upcast());
         line.append(&self.keeping);
-        let undo = add("edit-undo-symbolic", "Undo (Ctrl+Z)", |e| e.step(true));
-        let redo = add("edit-redo-symbolic", "Redo (Ctrl+Shift+Z)", |e| e.step(false));
+        let undo = add("edit-undo-symbolic", "Undo", "undo", |e| e.step(true));
+        let redo = add("edit-redo-symbolic", "Redo", "redo", |e| e.step(false));
         extra.push(gap());
-        extra.push(add("zoom-out-symbolic", "Show More Time (−)", |e| e.zoom(1.5)).upcast());
-        extra.push(add("zoom-in-symbolic", "Look Closer (+)", |e| e.zoom(1.0 / 1.5)).upcast());
-        let me = self.clone();
+        extra.push(add("zoom-out-symbolic", "Show More Time", "zoom-out", |e| e.zoom(1.5)).upcast());
+        extra.push(add("zoom-in-symbolic", "Look Closer", "zoom-in", |e| e.zoom(1.0 / 1.5)).upcast());
+        let (me, named) = (self.clone(), named.take());
         self.watch(move || {
+            // The keys may have been changed since.
+            named.iter().for_each(|(b, name, id)| b.set_tooltip_text(Some(&shortcuts::hint(name, id))));
             undo.set_sensitive(!me.undo.borrow().is_empty());
             redo.set_sensitive(!me.redo.borrow().is_empty());
             let level = me.selected_level();
             let gone = level == Some(0);
             remove.set_icon_name(if gone { "list-add-symbolic" } else { "user-trash-symbolic" });
-            remove.set_tooltip_text(Some(if gone { "Bring This Part Back (Delete)" } else { "Remove This Part (Delete)" }));
+            remove.set_tooltip_text(Some(&shortcuts::hint(if gone { "Bring This Part Back" } else { "Remove This Part" }, "remove")));
             remove.set_sensitive(level.is_some());
         });
         (line, extra)
@@ -550,7 +555,7 @@ impl Editor {
 
     fn show_playing(&self, on: bool) {
         self.play.set_icon_name(if on { "media-playback-pause-symbolic" } else { "media-playback-start-symbolic" });
-        self.play.set_tooltip_text(Some(if on { "Pause (Space)" } else { "Play (Space)" }));
+        self.play.set_tooltip_text(Some(&shortcuts::hint(if on { "Pause" } else { "Play" }, "play")));
     }
 
     /// Plays from the position. With a sound of its own, both have to get there first.
@@ -717,34 +722,28 @@ impl Editor {
     fn keys(&self) {
         let keys = gtk::EventControllerKey::new();
         let me = self.clone();
-        keys.connect_key_pressed(move |_, key, _, modifiers| {
-            if key == gdk::Key::s && modifiers.contains(gdk::ModifierType::CONTROL_MASK) {
-                if !me.saving.get() {
-                    me.export();
-                }
-                return glib::Propagation::Stop;
-            }
-            if matches!(key, gdk::Key::z | gdk::Key::Z) && modifiers.contains(gdk::ModifierType::CONTROL_MASK) {
-                me.step(!modifiers.contains(gdk::ModifierType::SHIFT_MASK));
-                return glib::Propagation::Stop;
-            }
-            if modifiers.intersects(gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::ALT_MASK) || me.window.visible_dialog().is_some() {
+        keys.connect_key_pressed(move |controller, _, _, _| {
+            let event = controller.current_event().and_then(|e| e.downcast::<gdk::KeyEvent>().ok());
+            let Some(what) = event.and_then(|e| shortcuts::in_editor(&e)).filter(|_| me.window.visible_dialog().is_none()) else {
                 return glib::Propagation::Proceed;
-            }
+            };
             let now = me.position.get();
-            match key {
-                gdk::Key::space => me.toggle(),
-                gdk::Key::Left => me.go(now - 1.0),
-                gdk::Key::Right => me.go(now + 1.0),
-                gdk::Key::comma => me.go(now - 1.0 / me.info.fps),
-                gdk::Key::period => me.go(now + 1.0 / me.info.fps),
-                gdk::Key::i => me.trim(true),
-                gdk::Key::o => me.trim(false),
-                gdk::Key::s => me.split(),
-                gdk::Key::Delete | gdk::Key::BackSpace => me.remove(),
-                gdk::Key::plus | gdk::Key::equal | gdk::Key::KP_Add => me.zoom(1.0 / 1.5),
-                gdk::Key::minus | gdk::Key::KP_Subtract => me.zoom(1.5),
-                _ => return glib::Propagation::Proceed,
+            match what {
+                "play" => me.toggle(),
+                "back" => me.go(now - 1.0),
+                "forward" => me.go(now + 1.0),
+                "frame-back" => me.go(now - 1.0 / me.info.fps),
+                "frame-forward" => me.go(now + 1.0 / me.info.fps),
+                "start" => me.trim(true),
+                "end" => me.trim(false),
+                "split" => me.split(),
+                "remove" => me.remove(),
+                "undo" => me.step(true),
+                "redo" => me.step(false),
+                "zoom-in" => me.zoom(1.0 / 1.5),
+                "zoom-out" => me.zoom(1.5),
+                "export" if !me.saving.get() => me.export(),
+                _ => {}
             }
             glib::Propagation::Stop
         });

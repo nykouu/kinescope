@@ -4,8 +4,9 @@ use crate::bus::Service;
 use futures_util::StreamExt;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::watch;
+use tokio::sync::{mpsc, oneshot, watch};
 use zbus::object_server::InterfaceRef;
 use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value};
 
@@ -13,10 +14,12 @@ const DESKTOP: &str = "org.freedesktop.portal.Desktop";
 const PATH: &str = "/org/freedesktop/portal/desktop";
 const APP: &str = "io.github.nykouu.Kinescope";
 
-const MISSING: &str = "This desktop can't set up shortcuts for apps. Add them in its settings instead, with the commands on the Overlay page of the settings";
+const MISSING: &str = "This desktop can't set up shortcuts for apps. Add them in its settings instead, with the commands on the Shortcuts page";
 const RESTARTED: &str = "The desktop restarted";
 
 type Dict<'a> = HashMap<&'a str, Value<'a>>;
+/// Asks for the desktop's own dialog to change the keys. The answer: whether it could be opened
+pub type Configure = Arc<(mpsc::Sender<oneshot::Sender<bool>>, tokio::sync::Mutex<mpsc::Receiver<oneshot::Sender<bool>>>)>;
 type Answer = HashMap<String, OwnedValue>;
 
 /// The name of each shortcut, what people see, and the keys to suggest. The desktop and its user have the last word.
@@ -38,6 +41,9 @@ pub const ALL: [(&str, &str, &str); 6] = [
 trait Portal {
     fn create_session(&self, options: Dict<'_>) -> zbus::Result<OwnedObjectPath>;
     fn bind_shortcuts(&self, session: &ObjectPath<'_>, shortcuts: &[(&str, Dict<'_>)], parent: &str, options: Dict<'_>) -> zbus::Result<OwnedObjectPath>;
+    fn configure_shortcuts(&self, session: &ObjectPath<'_>, parent: &str, options: Dict<'_>) -> zbus::Result<()>;
+    #[zbus(property, name = "version")]
+    fn version(&self) -> zbus::Result<u32>;
     #[zbus(signal)]
     fn activated(&self, session: ObjectPath<'_>, id: &str, time: u64, options: Answer) -> zbus::Result<()>;
     #[zbus(signal)]
@@ -110,6 +116,7 @@ async fn listen(service: &InterfaceRef<Service>) -> Result<(), String> {
     .map_err(|e| e.unwrap_or_else(|| MISSING.into()))?;
     let bound = answer.get("shortcuts").and_then(|v| Vec::<(String, Answer)>::try_from(v.try_clone().ok()?).ok()).unwrap_or_default();
     service.get().await.set_shortcuts(service, describe(&bound)).await;
+    let configure = service.get().await.configure.clone();
 
     loop {
         tokio::select! {
@@ -124,10 +131,20 @@ async fn listen(service: &InterfaceRef<Service>) -> Result<(), String> {
                     service.get().await.set_shortcuts(service, describe(&a.shortcuts)).await;
                 }
             }
+            Some(answer) = asked(&configure) => {
+                // Only newer desktops can show their settings for this.
+                let can = portal.version().await.is_ok_and(|v| v >= 2);
+                let shown = can && portal.configure_shortcuts(&session, "", Dict::new()).await.is_ok();
+                let _ = answer.send(shown);
+            }
             Some(None) = owner.next() => return Err(RESTARTED.into()),
             else => return Err("The desktop stopped listening for shortcuts".into()),
         }
     }
+}
+
+async fn asked(configure: &Configure) -> Option<oneshot::Sender<bool>> {
+    configure.1.lock().await.recv().await
 }
 
 /// {"save": "Alt+F10"}. Shortcuts without keys are left out.

@@ -1,20 +1,10 @@
 use crate::app::App;
-use crate::widgets::{group, page, switch};
+use crate::widgets::page;
 use adw::prelude::*;
-use kinescope_core::autostart;
 use kinescope_core::settings::Overlay;
 
-const SHORTCUTS: [(&str, &str, &str); 6] = [
-    ("overlay", "Open the Overlay", "overlay"),
-    ("record", "Start or Stop Recording", "record"),
-    ("pause", "Pause Recording", "pause"),
-    ("save", "Save the Replay", "save"),
-    ("screenshot", "Take a Screenshot", "screenshot"),
-    ("mic", "Mute the Microphone", "mic"),
-];
-
 pub fn build(app: &App) -> gtk::Widget {
-    page(&[styles(app).upcast_ref(), shortcuts(app).upcast_ref()]).upcast()
+    page(&[styles(app).upcast_ref()]).upcast()
 }
 
 fn styles(app: &App) -> gtk::Box {
@@ -54,38 +44,4 @@ fn styles(app: &App) -> gtk::Box {
         buttons.iter().for_each(|(s, b)| b.set_active(*s == now));
     });
     column
-}
-
-fn shortcuts(app: &App) -> adw::PreferencesGroup {
-    let group = group("Shortcuts");
-    group.add(&switch(app, "Use Shortcuts in Every App", "The desktop may ask for permission", |s| s.shortcuts, |s, on| s.shortcuts = on));
-    let mut rows = Vec::new();
-    for (id, title, command) in SHORTCUTS {
-        let row = adw::ActionRow::builder().title(title).build();
-        let keys = gtk::Label::builder().css_classes(["caption-heading", "k-keys"]).valign(gtk::Align::Center).build();
-        let copy = gtk::Button::builder().icon_name("edit-copy-symbolic").tooltip_text("Copy Command").css_classes(["flat"]).valign(gtk::Align::Center).build();
-        row.add_suffix(&keys);
-        row.add_suffix(&copy);
-        // The full path, as desktops often don't look in ~/.local/bin.
-        let text = format!("{} {command}", autostart::service().with_file_name("kinescope-cli").display());
-        let a = app.clone();
-        copy.connect_clicked(move |b| {
-            b.clipboard().set_text(&text);
-            a.toast("Command copied");
-        });
-        group.add(&row);
-        rows.push((id, row, keys));
-    }
-    group.set_description(Some("To change the keys, open the desktop’s shortcut settings. Desktops without this can run the commands instead."));
-    app.watch(move |app| {
-        let text = app.client().map(|c| c.property("Shortcuts")).unwrap_or_default();
-        let keys: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
-        for (id, row, label) in &rows {
-            let key = keys[*id].as_str().unwrap_or_default();
-            label.set_visible(!key.is_empty());
-            label.set_label(key);
-            row.set_subtitle(if text.is_empty() || !key.is_empty() { "" } else { "No keys set in the desktop" });
-        }
-    });
-    group
 }

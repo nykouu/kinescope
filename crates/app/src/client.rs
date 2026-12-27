@@ -122,6 +122,11 @@ impl Client {
         self.call("ToggleOverlay", None).await.map(drop)
     }
 
+    /// False: the desktop has no dialog for it.
+    pub async fn configure_shortcuts(&self) -> Result<bool, String> {
+        Ok(self.call("ConfigureShortcuts", None).await?.child_value(0).get().unwrap_or(false))
+    }
+
     pub async fn set_watched(&self, watched: bool) {
         let _ = self.call("SetWatched", Some((watched,).to_variant())).await;
     }

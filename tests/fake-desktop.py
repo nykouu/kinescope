@@ -58,6 +58,24 @@ class Desktop(dbus.service.Object):
         bound = [(i, {"description": o["description"], "trigger_description": "" if i == "pause" else o["preferred_trigger"].replace("ALT", "Alt")}) for i, o in shortcuts]
         return self.answer(sender, options, {"shortcuts": dbus.Array(bound, signature="(sa{sv})")})
 
+    @dbus.service.method(G, in_signature="osa{sv}")
+    def ConfigureShortcuts(self, session, parent, options):
+        assert session == SESSION
+        note("configure")
+        self.ShortcutsChanged(session, dbus.Array([("save", {"trigger_description": "Ctrl+F1"})], signature="(sa{sv})"))
+
+    @dbus.service.signal(G, signature="oa(sa{sv})")
+    def ShortcutsChanged(self, session, shortcuts):
+        pass
+
+    @dbus.service.method("org.freedesktop.DBus.Properties", in_signature="ss", out_signature="v")
+    def Get(self, interface, name):
+        return dbus.UInt32(1 if (out / "old").exists() else 2)
+
+    @dbus.service.method("org.freedesktop.DBus.Properties", in_signature="s", out_signature="a{sv}")
+    def GetAll(self, interface):
+        return {"version": self.Get(interface, "version")}
+
     @dbus.service.signal(G, signature="osta{sv}")
     def Activated(self, session, id, time, options):
         pass

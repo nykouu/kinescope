@@ -35,6 +35,7 @@ pub struct Service {
     pub tray: watch::Sender<(bool, bool)>,
     /// The keys the desktop gave them, as JSON. Empty: not set up
     pub shortcuts: Mutex<String>,
+    pub configure: crate::shortcuts::Configure,
     /// The window is open and in front
     pub watched: AtomicBool,
 }
@@ -254,6 +255,15 @@ impl Service {
     #[zbus(property)]
     fn shortcuts(&self) -> String {
         self.shortcuts.lock().unwrap().clone()
+    }
+
+    /// Opens the desktop's dialog to change the keys. False: it has none, or shortcuts aren't set up.
+    async fn configure_shortcuts(&self) -> bool {
+        if self.shortcuts.lock().unwrap().is_empty() {
+            return false;
+        }
+        let (tell, answer) = tokio::sync::oneshot::channel();
+        self.configure.0.try_send(tell).is_ok() && answer.await.unwrap_or(false)
     }
 
     fn quit(&self) {
