@@ -504,7 +504,7 @@ index 378d593..21f10a5 100644
      if(!device->frame)
          return GSR_ERROR_GENERIC;
 diff --git a/src/recorder/audio_codec.c b/src/recorder/audio_codec.c
-index 8b870b8..5e0b0aa 100644
+index 8b870b8..953065c 100644
 --- a/src/recorder/audio_codec.c
 +++ b/src/recorder/audio_codec.c
 @@ -7,12 +7,18 @@
@@ -568,7 +568,17 @@ index 8b870b8..5e0b0aa 100644
      codec_context->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
  
      return codec_context;
-@@ -165,6 +188,10 @@ bool open_audio(AVCodecContext *audio_codec_context, const char *ffmpeg_audio_op
+@@ -159,12 +182,20 @@ bool open_audio(AVCodecContext *audio_codec_context, const char *ffmpeg_audio_op
+         av_dict_parse_string(&options, ffmpeg_audio_opts, "=", ";", 0);
+ 
+     int ret;
++    /* The default since ffmpeg 9.1, nmr, can get stuck forever on some sounds. Without this option the encoder isn't the native one. */
++    if(audio_codec_context->codec_id == AV_CODEC_ID_AAC)
++        av_dict_set(&options, "aac_coder", "twoloop", 0);
++
+     ret = avcodec_open2(audio_codec_context, audio_codec_context->codec, &options);
+     if(ret < 0) {
+         gsr_log(GSR_LOG_LEVEL_ERROR, "failed to open audio codec, reason: %s", gsr_av_error_to_string(ret));
          return false;
      }
  
@@ -579,7 +589,7 @@ index 8b870b8..5e0b0aa 100644
      return true;
  }
  
-@@ -204,9 +231,11 @@ double audio_codec_get_desired_delay(gsr_audio_codec audio_codec, int fps) {
+@@ -204,9 +235,11 @@ double audio_codec_get_desired_delay(gsr_audio_codec audio_codec, int fps) {
          case GSR_AUDIO_CODEC_AAC:
              return fmax(0.0, (base + 0.008) * 2.0 - fps_inv);
          case GSR_AUDIO_CODEC_FLAC:
@@ -592,7 +602,7 @@ index 8b870b8..5e0b0aa 100644
              return fmax(0.0, (base + 0.008) * 2.0 - fps_inv);
      }
      assert(false);
-@@ -217,10 +246,11 @@ int audio_codec_get_frame_size(gsr_audio_codec audio_codec) {
+@@ -217,10 +250,11 @@ int audio_codec_get_frame_size(gsr_audio_codec audio_codec) {
      switch(audio_codec) {
          case GSR_AUDIO_CODEC_AAC: return 1024;
          case GSR_AUDIO_CODEC_OPUS: return 960;

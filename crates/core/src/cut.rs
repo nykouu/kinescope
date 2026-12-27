@@ -372,7 +372,10 @@ impl Cut {
                     // Exactly as long as the picture, and without a click where the parts meet
                     let ends = if several { format!(",afade=t=in:d=0.005,afade=t=out:st={:.4}:d=0.005", (long - 0.005).max(0.0)) } else { String::new() };
                     let volume = voice.volume(*from, *to);
-                    graph.push(format!("[{i}:a:{}]aresample=async=1:first_pts=0{volume},apad,atrim=0:{long:.6}{ends}[p{i}t{n}]", voice.index));
+                    graph.push(format!(
+                        "[{i}:a:{}]aresample=async=1:first_pts=0{volume},apad=whole_dur={long:.6},atrim=0:{long:.6}{ends}[p{i}t{n}]",
+                        voice.index
+                    ));
                 }
                 voices.push(if several { format!("[t{n}]") } else { format!("[p0t{n}]") });
             }
@@ -438,9 +441,12 @@ impl Cut {
 
 const MIX: &str = "amix=inputs={n}:normalize=0:dropout_transition=0,alimiter=limit=0.97:level=0";
 
+/// The encoder's default since FFmpeg 9.1, nmr, can get stuck forever on some sounds.
+const AAC: (&str, &str) = ("-aac_coder", "twoloop");
+
 /// The same format as before. None: what plays everywhere
 fn audio_codec(like: Option<&Sound>, mixed: bool) -> Vec<(&'static str, &'static str)> {
-    let Some(s) = like else { return vec![("-c", "aac"), ("-b", "128k")] };
+    let Some(s) = like else { return vec![("-c", "aac"), ("-b", "128k"), AAC] };
     let rate = |mix, one| if mixed { mix } else { one };
     match (s.codec.as_str(), s.bits) {
         ("opus", _) => vec![("-c", "libopus"), ("-b", rate("192k", "160k"))],
@@ -450,7 +456,7 @@ fn audio_codec(like: Option<&Sound>, mixed: bool) -> Vec<(&'static str, &'static
         ("pcm_s16le", _) => vec![("-c", "pcm_s16le")],
         // FFmpeg 6 says 32 bits in MP4 files without the second one, and then there is only noise.
         ("pcm_s24le", _) => vec![("-c", "pcm_s24le"), ("-bits_per_raw_sample", "24")],
-        _ => vec![("-c", "aac"), ("-b", rate("256k", "192k"))],
+        _ => vec![("-c", "aac"), ("-b", rate("256k", "192k")), AAC],
     }
 }
 

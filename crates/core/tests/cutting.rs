@@ -143,10 +143,11 @@ fn listening_and_hdr() {
     let loud = |p: &Path, t| samples(p, t).iter().map(|s| f64::from(s * s)).sum::<f64>();
     near(loud(&mix, 0) / loud(&from, 0), 2.0, 0.1);
 
-    // White at 1000 nits, as an HDR display shows a light
+    // (newer versions of FFmpeg take the colors from the picture, not from the options)
+    const HDR: &str = "color=0x606060:s=320x180:r=30:d=4,format=yuv420p10le,setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc";
     let from = dir.join("hdr.mp4");
     let made = Command::new("ffmpeg")
-        .args(["-v", "error", "-y", "-f", "lavfi", "-i", "color=0x606060:s=320x180:r=30:d=4", "-c:v", "libx265", "-x265-params", "log-level=error"])
+        .args(["-v", "error", "-y", "-f", "lavfi", "-i", HDR, "-c:v", "libx265", "-x265-params", "log-level=error"])
         .args(["-pix_fmt", "yuv420p10le", "-color_primaries", "bt2020", "-color_trc", "smpte2084", "-colorspace", "bt2020nc"])
         .arg(&from)
         .status();
