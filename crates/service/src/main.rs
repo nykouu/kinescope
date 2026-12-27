@@ -81,6 +81,8 @@ async fn serve() -> Result<(), String> {
         shortcuts_on,
         tray: tray_tx,
         shortcuts: Mutex::default(),
+        commands: Mutex::default(),
+        keys_changed: Default::default(),
         configure: Arc::new({
             let (tx, rx) = mpsc::channel(1);
             (tx, tokio::sync::Mutex::new(rx))
@@ -95,6 +97,7 @@ async fn serve() -> Result<(), String> {
 
     let notifier = notify::Notifier::new(bus.clone());
     tokio::spawn(shortcuts::watch(shortcuts_rx, object.clone()));
+    tokio::spawn(shortcuts::follow_pleamar(object.clone()));
     tokio::spawn(tray::watch(tray_rx, [recording.status.clone(), replay.status.clone(), stream.status.clone()], object.clone()));
     let asleep = [recording.clone(), replay.clone(), stream.clone()].to_vec();
     tokio::spawn(async move {

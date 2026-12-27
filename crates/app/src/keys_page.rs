@@ -30,12 +30,19 @@ pub fn build(app: &App) -> gtk::Widget {
     page(&all.iter().collect::<Vec<_>>()).upcast()
 }
 
+fn desktop() -> String {
+    std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default().to_lowercase()
+}
+
 /// The place where the desktop's shortcuts are, for those that can't be asked to show it.
 fn open_desktop_settings() -> bool {
-    let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default().to_lowercase();
-    let command: &[&str] = match desktop {
+    let command: &[&str] = match desktop() {
         d if d.contains("kde") => &["systemsettings", "kcm_keys"],
         d if d.contains("gnome") => &["gnome-control-center", "keyboard"],
+        d if d.contains("pleamar") => {
+            let Some(file) = kinescope_core::pleamar::keys_file().filter(|f| f.exists()) else { return false };
+            return programs::system("xdg-open").arg(file).spawn().is_ok();
+        }
         _ => return false,
     };
     programs::system(command[0]).args(&command[1..]).spawn().is_ok()
@@ -62,7 +69,12 @@ fn everywhere(app: &App) -> adw::PreferencesGroup {
         rows.push((id, row, keys));
     }
     let change = gtk::Button::builder().label("Change…").valign(gtk::Align::Center).build();
-    let change_row = row("Change the Keys", "In the settings of the desktop, which decides about them", &change);
+    let how = if desktop().contains("pleamar") {
+        "In pleamar’s keys.conf, with a line like “shortcut save Super+F10”"
+    } else {
+        "In the settings of the desktop, which decides about them"
+    };
+    let change_row = row("Change the Keys", how, &change);
     group.add(&change_row);
     let a = app.clone();
     change.connect_clicked(move |_| {

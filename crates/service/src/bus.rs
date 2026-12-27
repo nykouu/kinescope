@@ -6,6 +6,7 @@ use kinescope_core::engine::{self, Role};
 use kinescope_core::programs;
 use kinescope_core::settings::{Replay, Settings};
 use kinescope_core::stream::{self, Site};
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
@@ -35,6 +36,10 @@ pub struct Service {
     pub tray: watch::Sender<(bool, bool)>,
     /// The keys the desktop gave them, as JSON. Empty: not set up
     pub shortcuts: Mutex<String>,
+    /// Keys that the user gave our commands in the desktop's own settings
+    pub commands: Mutex<BTreeMap<String, String>>,
+    /// They have to be set up again.
+    pub keys_changed: Arc<tokio::sync::Notify>,
     pub configure: crate::shortcuts::Configure,
     /// The window is open and in front
     pub watched: AtomicBool,
@@ -98,6 +103,13 @@ impl Service {
     pub async fn set_shortcuts(&self, me: &InterfaceRef<Service>, keys: String) {
         *self.shortcuts.lock().unwrap() = keys;
         let _ = self.shortcuts_changed(me.signal_emitter()).await;
+    }
+
+    pub async fn set_commands(&self, me: &InterfaceRef<Service>, keys: BTreeMap<String, String>) {
+        if *self.commands.lock().unwrap() != keys {
+            *self.commands.lock().unwrap() = keys;
+            let _ = self.shortcuts_changed(me.signal_emitter()).await;
+        }
     }
 
     /// Somebody pressed a shortcut, or chose something in the tray. Nobody waits for an answer, so problems are shown another way.
@@ -253,7 +265,14 @@ impl Service {
     /// The keys of the shortcuts, as JSON: {"save": "Alt+F10"}. Empty while they aren't set up.
     #[zbus(property)]
     fn shortcuts(&self) -> String {
-        self.shortcuts.lock().unwrap().clone()
+        let (given, commands) = (self.shortcuts.lock().unwrap().clone(), self.commands.lock().unwrap());
+        if commands.is_empty() {
+            return given;
+        }
+        // These were chosen by hand, so they are the ones to show.
+        let mut all: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&given).unwrap_or_default();
+        all.extend(commands.iter().map(|(id, keys)| (id.clone(), keys.clone().into())));
+        serde_json::Value::Object(all).to_string()
     }
 
     /// Opens the desktop's dialog to change the keys. False: it has none, or shortcuts aren't set up.

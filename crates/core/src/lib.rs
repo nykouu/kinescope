@@ -10,6 +10,7 @@ pub mod format;
 pub mod games;
 pub mod names;
 pub mod others;
+pub mod pleamar;
 pub mod programs;
 pub mod settings;
 pub mod stream;

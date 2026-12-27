@@ -2,6 +2,7 @@
 
 use crate::bus::Service;
 use futures_util::StreamExt;
+use kinescope_core::pleamar;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::Arc;
@@ -16,6 +17,7 @@ const APP: &str = "io.github.nykouu.Kinescope";
 
 const MISSING: &str = "This desktop can't set up shortcuts for apps. Add them in its settings instead, with the commands on the Shortcuts page";
 const RESTARTED: &str = "The desktop restarted";
+const AGAIN: &str = "The keys have changed";
 
 type Dict<'a> = HashMap<&'a str, Value<'a>>;
 /// Asks for the desktop's own dialog to change the keys. The answer: whether it could be opened
@@ -62,6 +64,7 @@ pub async fn watch(mut on: watch::Receiver<bool>, service: InterfaceRef<Service>
                         match listen(&service).await {
                             Err(e) if e == MISSING && patience > 0 => patience -= 1,
                             Err(e) if e == RESTARTED => patience = 5,
+                            Err(e) if e == AGAIN => continue,
                             other => return other,
                         }
                         service.get().await.set_shortcuts(&service, String::new()).await;
@@ -116,10 +119,14 @@ async fn listen(service: &InterfaceRef<Service>) -> Result<(), String> {
     .map_err(|e| e.unwrap_or_else(|| MISSING.into()))?;
     let bound = answer.get("shortcuts").and_then(|v| Vec::<(String, Answer)>::try_from(v.try_clone().ok()?).ok()).unwrap_or_default();
     service.get().await.set_shortcuts(service, describe(&bound)).await;
-    let configure = service.get().await.configure.clone();
+    let (configure, keys_changed) = {
+        let service = service.get().await;
+        (service.configure.clone(), service.keys_changed.clone())
+    };
 
     loop {
         tokio::select! {
+            _ = keys_changed.notified() => return Err(AGAIN.into()),
             Some(signal) = pressed.next() => {
                 if let Ok(a) = signal.args() {
                     let (service, id) = (service.clone(), a.id.to_owned());
@@ -133,7 +140,7 @@ async fn listen(service: &InterfaceRef<Service>) -> Result<(), String> {
             }
             Some(answer) = asked(&configure) => {
                 // Only newer desktops can show their settings for this.
-                let can = portal.version().await.is_ok_and(|v| v >= 2);
+                let can = portal.version().await.is_ok_and(|v| v >= 2) && !is_pleamar(&bus).await;
                 let shown = can && portal.configure_shortcuts(&session, "", Dict::new()).await.is_ok();
                 let _ = answer.send(shown);
             }
@@ -143,13 +150,46 @@ async fn listen(service: &InterfaceRef<Service>) -> Result<(), String> {
     }
 }
 
+/// pleamar-wm says yes to showing its settings for this, but has none.
+async fn is_pleamar(bus: &zbus::Connection) -> bool {
+    let name = "org.freedesktop.impl.portal.desktop.pleamar";
+    match zbus::fdo::DBusProxy::new(bus).await {
+        Ok(d) => d.name_has_owner(name.try_into().expect("a name")).await.unwrap_or(false),
+        Err(_) => false,
+    }
+}
+
+/// On pleamar-wm the keys are in a file. It looks there only when an app sets up its shortcuts, and tells nobody about changes.
+pub async fn follow_pleamar(service: InterfaceRef<Service>) {
+    let Some(file) = pleamar::keys_file() else { return };
+    let Ok(bus) = zbus::Connection::session().await else { return };
+    let (mut seen, mut before) = (None, None);
+    loop {
+        let stamp = std::fs::metadata(&file).and_then(|m| m.modified()).ok();
+        if stamp.is_some() && stamp != seen && is_pleamar(&bus).await {
+            seen = stamp;
+            // Empty: put away for a moment, while its settings wait for new keys.
+            if let Some(text) = std::fs::read_to_string(&file).ok().filter(|t| !t.trim().is_empty()) {
+                let keys = pleamar::read(&text);
+                service.get().await.set_commands(&service, keys.commands).await;
+                if before.replace(keys.shortcuts.clone()).is_some_and(|b| b != keys.shortcuts) {
+                    // It looks at the file no more than once a second.
+                    tokio::time::sleep(Duration::from_millis(1500)).await;
+                    service.get().await.keys_changed.notify_waiters();
+                }
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+}
+
 async fn asked(configure: &Configure) -> Option<oneshot::Sender<bool>> {
     configure.1.lock().await.recv().await
 }
 
 /// {"save": "Alt+F10"}. Shortcuts without keys are left out.
 fn describe(bound: &[(String, Answer)]) -> String {
-    let keys = |a: &Answer| a.get("trigger_description").and_then(|v| v.downcast_ref::<&str>().ok().map(str::to_owned)).filter(|k| !k.is_empty());
+    let keys = |a: &Answer| a.get("trigger_description").and_then(|v| v.downcast_ref::<&str>().ok().map(pleamar::tidy)).filter(|k| !k.is_empty());
     let map: serde_json::Map<String, serde_json::Value> = bound.iter().filter_map(|(id, a)| Some((id.clone(), keys(a)?.into()))).collect();
     serde_json::Value::Object(map).to_string()
 }

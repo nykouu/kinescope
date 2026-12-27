@@ -8,6 +8,9 @@ from gi.repository import GLib
 G, N, F, T = "org.freedesktop.portal.GlobalShortcuts", "org.freedesktop.Notifications", "org.freedesktop.FileManager1", "kinescope.Test"
 out = pathlib.Path(os.environ["FAKE_DIR"])
 DESKTOP, SESSION = "/org/freedesktop/portal/desktop", None
+# pleamar-wm looks at its file when an app sets up its shortcuts, and at no other time.
+PLEAMAR = "pleamar" in sys.argv
+KEYS = pathlib.Path(os.environ["HOME"]) / ".config/pleamar/keys.conf"
 
 
 def note(line):
@@ -56,12 +59,19 @@ class Desktop(dbus.service.Object):
             return self.answer(sender, options, {}, 1)
         # The user removed the keys for pausing.
         bound = [(i, {"description": o["description"], "trigger_description": "" if i == "pause" else o["preferred_trigger"].replace("ALT", "Alt")}) for i, o in shortcuts]
+        if PLEAMAR:
+            note("bind")
+            lines = [line.split() for line in KEYS.read_text().splitlines()]
+            chosen = {line[1]: line[2] for line in lines if line[0] == "shortcut"}
+            bound = [(i, {"trigger_description": chosen.get(i, o["preferred_trigger"].replace("ALT", "Alt").replace("F", "f"))}) for i, o in shortcuts]
         return self.answer(sender, options, {"shortcuts": dbus.Array(bound, signature="(sa{sv})")})
 
     @dbus.service.method(G, in_signature="osa{sv}")
     def ConfigureShortcuts(self, session, parent, options):
         assert session == SESSION
         note("configure")
+        if PLEAMAR:
+            return
         self.ShortcutsChanged(session, dbus.Array([("save", {"trigger_description": "Ctrl+F1"})], signature="(sa{sv})"))
 
     @dbus.service.signal(G, signature="oa(sa{sv})")
@@ -130,6 +140,8 @@ class Files(dbus.service.Object):
 DBusGMainLoop(set_as_default=True)
 bus = dbus.SessionBus()
 names = [dbus.service.BusName(n, bus) for n in ["org.freedesktop.portal.Desktop", N, F, W] if n not in sys.argv[1:]]
+if PLEAMAR:
+    names.append(dbus.service.BusName("org.freedesktop.impl.portal.desktop.pleamar", bus))
 Desktop(bus, DESKTOP), Notifications(bus, "/org/freedesktop/Notifications"), Files(bus, "/org/freedesktop/FileManager1"), Tray(bus, "/StatusNotifierWatcher")
 print("ready", flush=True)
 GLib.MainLoop().run()

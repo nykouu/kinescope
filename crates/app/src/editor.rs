@@ -58,6 +58,8 @@ struct State {
     limit: Cell<Option<u64>>,
     /// Plays next to the silent picture, unless that has the right sound by itself.
     sound: RefCell<Option<gtk::MediaFile>>,
+    /// That is so.
+    plain: Cell<bool>,
     /// What it was mixed from
     mixed: RefCell<Vec<Voice>>,
     sound_file: RefCell<Option<PathBuf>>,
@@ -109,6 +111,20 @@ pub fn open(app: &App, path: &Path, saved: impl Fn() + 'static) {
             Err(e) => bar.set_content(Some(&adw::StatusPage::builder().title("This Clip Can’t Be Opened").description(glib::markup_escape_text(&e)).build())),
         }
     });
+}
+
+/// Ends it. While it is still playing, GStreamer would keep everything it has open.
+fn let_go(m: &gtk::MediaFile) {
+    m.pause();
+    let m = m.clone();
+    glib::timeout_add_local_once(Duration::from_millis(300), move || m.clear());
+}
+
+/// Says it even when nothing seems to change: PipeWire remembers for the whole app that the picture's own sound is off,
+/// and turns off every new one because of it.
+fn hear(m: &gtk::MediaFile, on: bool) {
+    m.set_muted(on);
+    m.set_muted(!on);
 }
 
 /// For the sound of clips that are being looked at
@@ -164,6 +180,7 @@ impl Editor {
             exact: Cell::default(),
             limit: Cell::default(),
             sound: RefCell::default(),
+            plain: Cell::new(true),
             mixed: RefCell::default(),
             sound_file: RefCell::default(),
             mixing: RefCell::default(),
@@ -249,8 +266,8 @@ impl Editor {
                 me.toast("Wait until the clip is saved, or cancel it", None);
                 return glib::Propagation::Stop;
             }
-            me.media.pause();
-            me.media.clear();
+            me.pause();
+            let_go(&me.media);
             me.stop_mixing();
             if let Some(t) = me.timeline.take() {
                 t.close();
@@ -387,10 +404,8 @@ impl Editor {
             }
             Happened::Changed => self.show_times(),
             Happened::Done | Happened::Selected => self.changed(),
-            Happened::Seek(t) => {
-                self.pause();
-                self.go(t);
-            }
+            // Goes on playing from there. While an edge is being dragged, it has stopped at the beginning.
+            Happened::Seek(t) => self.go(t),
         }
     }
 
@@ -562,7 +577,11 @@ impl Editor {
     fn start(&self) {
         let turn = self.play_turn.get() + 1;
         self.play_turn.set(turn);
-        let Some(sound) = self.sound.borrow().clone() else { return self.media.play() };
+        let plain = self.plain.get();
+        let Some(sound) = self.sound.borrow().clone() else {
+            hear(&self.media, plain);
+            return self.media.play();
+        };
         self.media.pause();
         // Even when it isn't playing any more: one that ran to its end only plays again after this.
         sound.pause();
@@ -589,8 +608,12 @@ impl Editor {
             }
             me.starting.set(false);
             if me.window.is_visible() && me.position.get() < me.edit.borrow().kept().last().map_or(0.0, |k| k.1) - 0.05 {
+                hear(&me.media, plain);
+                hear(&sound, true);
                 sound.play();
                 me.media.play();
+            } else {
+                me.show_playing(false);
             }
         });
     }
@@ -602,6 +625,7 @@ impl Editor {
         let playing = self.media.is_playing() || self.starting.get();
         // The picture's file plays its first track.
         let plain = matches!(on.as_slice(), [v] if v.index == 0 && v.is_plain());
+        self.plain.set(plain);
         self.media.set_muted(!plain);
         if on.is_empty() || plain || self.still.get() {
             return;
@@ -656,6 +680,7 @@ impl Editor {
 
     fn first_track_only(&self) {
         self.sound.replace(None);
+        self.plain.set(true);
         self.media.set_muted(false);
     }
 
@@ -665,8 +690,7 @@ impl Editor {
             p.force_exit();
         }
         if let Some(s) = self.sound.take() {
-            s.pause();
-            s.clear();
+            let_go(&s);
         }
         if let Some(file) = self.sound_file.take() {
             let _ = std::fs::remove_file(file);

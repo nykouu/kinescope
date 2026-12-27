@@ -298,7 +298,7 @@ def shortcuts():
     assert keys() is None and "register" not in happened(), "nothing is asked before it is wanted"
     change(shortcuts=True)
     wait(keys, "they are set up")
-    assert keys() == {"overlay": "Alt+z", "record": "Alt+F9", "save": "Alt+F10", "screenshot": "Alt+F7", "mic": "Alt+F6"}
+    assert keys() == {"overlay": "Alt+Z", "record": "Alt+F9", "save": "Alt+F10", "screenshot": "Alt+F7", "mic": "Alt+F6"}
     assert "register io.github.nykouu.Kinescope" in happened()
     press("mic")
     wait(lambda: json.loads(cli("settings"))["mic_muted"], "it is muted")
@@ -351,6 +351,39 @@ def shortcuts_that_are_refused_or_impossible():
     change(shortcuts=False), time.sleep(0.5), change(shortcuts=True)
     wait(lambda: "can't set up shortcuts" in happened(), "it says what to do")
     cli("record", "start"), cli("record", "stop")
+
+
+@test
+def shortcuts_of_pleamar():
+    file = root / "home/.config/pleamar/keys.conf"
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text("bind Super+q close\n")
+    desktop("pleamar")
+    change(shortcuts=True)
+    wait(keys, "they are set up")
+    usual = {"overlay": "Alt+Z", "record": "Alt+F9", "pause": "Alt+F8", "save": "Alt+F10", "screenshot": "Alt+F7", "mic": "Alt+F6"}
+    assert keys() == usual
+    assert "false" in ask("io.github.nykouu.Kinescope.Service1.ConfigureShortcuts"), "it has no dialog, whatever it says"
+    # A command that was given keys, as Flamingo's settings write it
+    file.write_text("bind Super+q close\nbind Super+F10  launch /usr/bin/kinescope-cli save  # custom: Clip\n")
+    wait(lambda: keys() == usual | {"save": "Super+F10"}, "the new keys are shown")
+    assert happened().count("bind") == 1
+    # Its own way for the shortcuts of apps
+    file.write_text("bind Super+F10 launch kinescope-cli save\nshortcut mic Ctrl+m\n")
+    wait(lambda: keys() == usual | {"save": "Super+F10", "mic": "Ctrl+M"}, "it asked again")
+    press("mic")
+    wait(lambda: json.loads(cli("settings"))["mic_muted"], "they work")
+    # Put away while its settings wait for keys
+    file.write_text("")
+    time.sleep(1.5)
+    assert keys()["save"] == "Super+F10"
+    file.write_text("shortcut mic Ctrl+m\n")
+    wait(lambda: keys() == usual | {"mic": "Ctrl+M"}, "back to the usual ones")
+    # Also without those that the desktop sets up
+    change(shortcuts=False)
+    wait(lambda: keys() is None, "they are gone")
+    file.write_text("bind Super+F9 launch kinescope-cli record\n")
+    wait(lambda: keys() == {"record": "Super+F9"}, "the command still has them")
 
 
 @test
