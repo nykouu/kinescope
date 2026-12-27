@@ -1,5 +1,6 @@
 //! The recording engine, GPU Screen Recorder: where it is, what it can do and how to start it.
 
+use crate::camera;
 use crate::format::{Format, Video};
 use crate::settings::{state_dir, Settings, Source, Storage, Track};
 use std::ffi::OsString;
@@ -138,15 +139,24 @@ pub fn sounds(engine: &Path) -> Vec<Sound> {
 pub fn arguments(s: &Settings, role: Role, adjust: Option<Adjust>, output: &Path, socket: &Path) -> Vec<OsString> {
     let mut a: Vec<OsString> = Vec::new();
     let mut opt = |name: &str, value: OsString| a.extend([name.into(), value]);
+    let screen = |name: &str| -> OsString {
+        let mut w = OsString::from(name);
+        if s.has_camera(role) {
+            // On top of the screen
+            w.push("|frames:");
+            w.push(camera::frames_path());
+        }
+        w
+    };
     match &s.source {
         Source::Ask => {
-            opt("-w", "portal".into());
+            opt("-w", screen("portal"));
             opt("-restore-portal-session", "yes".into());
             opt("-portal-session-token-filepath", role.token().into());
         }
-        Source::Display { name } => opt("-w", name.into()),
+        Source::Display { name } => opt("-w", screen(name)),
         Source::Area { x, y, width, height } => {
-            opt("-w", "region".into());
+            opt("-w", screen("region"));
             opt("-region", format!("{width}x{height}+{x}+{y}").into());
         }
     }
@@ -369,6 +379,22 @@ mod tests {
             a.contains("-s 1920x1080 -c flv -k h264") && a.contains("-a volume:0|default_input|volume:50|default_output") && a.ends_with("-o env:GSR_OUTPUT")
         );
         assert!(args(&s, Role::Screenshot).contains("screen-screenshot -cursor yes"));
+    }
+
+    #[test]
+    fn camera_on_top() {
+        let mut s = Settings { source: Source::Display { name: "DP-1".into() }, ..Default::default() };
+        assert!(!args(&s, Role::Stream).contains("frames"));
+        s.camera.on = true;
+        for role in [Role::Recording, Role::Stream] {
+            assert!(args(&s, role).starts_with("-w DP-1|frames:/") && args(&s, role).contains("/camera.frames -"));
+        }
+        assert!(args(&s, Role::Replay).starts_with("-w DP-1 ") && args(&s, Role::Screenshot).starts_with("-w DP-1 "));
+        let before = args(&s, Role::Recording);
+        (s.camera.hidden, s.camera.x, s.camera.size, s.camera.cut_out) = (true, 3, 50, true);
+        assert_eq!(args(&s, Role::Recording), before, "these change while it is running");
+        s.format.hdr = true;
+        assert!(args(&s, Role::Recording).starts_with("-w DP-1 ") && args(&s, Role::Stream).contains("frames"));
     }
 
     #[test]

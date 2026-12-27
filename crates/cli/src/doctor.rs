@@ -1,5 +1,6 @@
 //! Looks for the usual reasons why recording fails.
 
+use kinescope_core::camera;
 use kinescope_core::engine::{self, Nvidia};
 use std::env;
 use std::process::Command;
@@ -42,6 +43,12 @@ pub fn run() -> Result<(), String> {
                 }
             } else {
                 say(Mark::Bad, "This engine has no PCM, FLAC or AC-3, which the Editing and Archive presets need. engine/build.sh builds one that does".into());
+            }
+            if !camera::has_frames(&program) {
+                say(Mark::Note, "This engine is too old for the camera. engine/build.sh builds a new one".into());
+            }
+            for c in camera::devices(&program) {
+                say(Mark::Note, format!("Camera {}, {} × {} at {} fps", c.name, c.width, c.height, c.fps));
             }
             let displays = engine::displays(&program);
             if displays.is_empty() {

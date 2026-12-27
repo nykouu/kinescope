@@ -1,3 +1,50 @@
+diff --git a/include/args_parser.h b/include/args_parser.h
+index 0299d3b..43c5218 100644
+--- a/include/args_parser.h
++++ b/include/args_parser.h
+@@ -17,7 +17,8 @@ typedef enum {
+     GSR_CAPTURE_SOURCE_TYPE_MONITOR,
+     GSR_CAPTURE_SOURCE_TYPE_REGION,
+     GSR_CAPTURE_SOURCE_TYPE_PORTAL,
+-    GSR_CAPTURE_SOURCE_TYPE_V4L2
++    GSR_CAPTURE_SOURCE_TYPE_V4L2,
++    GSR_CAPTURE_SOURCE_TYPE_FRAMES
+ } CaptureSourceType;
+ 
+ typedef enum {
+diff --git a/include/capture/frames.h b/include/capture/frames.h
+new file mode 100644
+index 0000000..6e7dffc
+--- /dev/null
++++ b/include/capture/frames.h
+@@ -0,0 +1,27 @@
++#ifndef GSR_CAPTURE_FRAMES_H
++#define GSR_CAPTURE_FRAMES_H
++
++#include "capture.h"
++
++/*
++    Pictures that another program writes to a file in memory, such as those of a camera without its background.
++    The file may be missing, appear, end or be replaced at any time. Without new pictures for a while nothing is drawn.
++
++    The file, in the byte order of the computer:
++        uint32_t magic, version, width, height;
++        uint32_t slot;                  which of the 3 pictures is the newest
++        uint32_t sequence;              changes with every picture, and with the place
++        uint32_t size;                  height of the picture in thousandths of the height of the video
++        uint32_t x, y;                  place in thousandths of the free space. 0, 0 is the upper left corner
++        uint32_t reserved;
++        uint64_t time;                  of the newest picture, in milliseconds of CLOCK_MONOTONIC
++    and from byte 4096 the pictures: RGBA with 8 bits each, not multiplied with alpha.
++*/
++typedef struct {
++    gsr_egl *egl;
++    const char *path;
++} gsr_capture_frames_params;
++
++gsr_capture* gsr_capture_frames_create(const gsr_capture_frames_params *params);
++
++#endif /* GSR_CAPTURE_FRAMES_H */
 diff --git a/include/cli/ipc.h b/include/cli/ipc.h
 index 0c4c076..0c32e1f 100644
 --- a/include/cli/ipc.h
@@ -141,8 +188,20 @@ index 9ff13bd..f498f04 100644
  void gsr_recorder_toggle_replay_recording(gsr_recorder *self);
  /* Does nothing when a recording is already running */
  void gsr_recorder_start_replay_recording(gsr_recorder *self);
+diff --git a/meson.build b/meson.build
+index d413981..9f3c7ec 100644
+--- a/meson.build
++++ b/meson.build
+@@ -14,6 +14,7 @@ src = [
+     'src/capture/xcomposite.c',
+     'src/capture/ximage.c',
+     'src/capture/kms.c',
++    'src/capture/frames.c',
+     'src/capture/v4l2.c',
+     'src/encoder/encoder.c',
+     'src/encoder/video/video.c',
 diff --git a/src/args_parser.c b/src/args_parser.c
-index 1f49458..7a93ba0 100644
+index 1f49458..5290912 100644
 --- a/src/args_parser.c
 +++ b/src/args_parser.c
 @@ -43,6 +43,9 @@ static const ArgEnum audio_codec_enums[] = {
@@ -159,7 +218,7 @@ index 1f49458..7a93ba0 100644
  static void usage(void) {
      const bool inside_flatpak = getenv("FLATPAK_ID") != NULL;
      const char *program_name = inside_flatpak ? "flatpak run --command=gpu-screen-recorder com.dec05eba.gpu_screen_recorder" : "gpu-screen-recorder";
-+    printf("Kinescope's version: volume:<percent> in -a, set-volumes in the control socket, -o env:GSR_OUTPUT\n");
++    printf("Kinescope's version: volume:<percent> in -a, frames:<file> in -w, set-volumes in the control socket, -o env:GSR_OUTPUT\n");
      printf("usage: %s [-w <window_id|monitor|focused|portal|region|v4l2_device_path>] [-c <container_format>] [-s WxH] [-region WxH+X+Y] [-f <fps>] [-a <audio_input>] "
             "[-q <quality>] [-r <replay_buffer_size_sec>] [-replay-storage ram|disk] [-restart-replay-on-save yes|no] "
 -           "[-k h264|hevc|av1|vp8|vp9|hevc_hdr|av1_hdr|hevc_10bit|av1_10bit] [-ac aac|opus|flac|mp3] [-ab <bitrate>] [-fm cfr|vfr|content] "
@@ -194,6 +253,227 @@ index 1f49458..7a93ba0 100644
      if(self->settings.filename) {
          self->settings.is_livestream = is_livestream_path(self->settings.filename);
          if(self->settings.is_livestream) {
+diff --git a/src/capture/frames.c b/src/capture/frames.c
+new file mode 100644
+index 0000000..b8f83c5
+--- /dev/null
++++ b/src/capture/frames.c
+@@ -0,0 +1,215 @@
++#include "../../include/capture/frames.h"
++#include "../../include/utils.h"
++#include "../../include/log.h"
++
++#include <fcntl.h>
++#include <stdatomic.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/mman.h>
++#include <sys/stat.h>
++#include <time.h>
++#include <unistd.h>
++
++#define FRAMES_MAGIC 0x4d41434b
++#define FRAMES_VERSION 1
++#define FRAMES_NUM_SLOTS 3
++#define FRAMES_DATA_OFFSET 4096
++#define FRAMES_MAX_SIZE 8192
++#define FRAMES_TOO_OLD_MS 1000
++#define FRAMES_LOOK_AGAIN_MS 250
++
++typedef struct {
++    uint32_t magic;
++    uint32_t version;
++    uint32_t width;
++    uint32_t height;
++    _Atomic uint32_t slot;
++    _Atomic uint32_t sequence;
++    _Atomic uint32_t size;
++    _Atomic uint32_t x;
++    _Atomic uint32_t y;
++    uint32_t reserved;
++    _Atomic uint64_t time;
++} frames_header;
++
++typedef struct {
++    gsr_capture_frames_params params;
++    char *path;
++
++    void *data;
++    size_t data_size;
++    dev_t device;
++    ino_t inode;
++    vec2i size;
++    uint64_t last_look;
++
++    unsigned int texture_id;
++    vec2i texture_size;
++    uint32_t drawn_sequence;
++    bool drawn;
++} gsr_capture_frames;
++
++static uint64_t now_ms(void) {
++    struct timespec t;
++    clock_gettime(CLOCK_MONOTONIC, &t);
++    return (uint64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
++}
++
++static void gsr_capture_frames_close(gsr_capture_frames *self) {
++    if(self->data)
++        munmap(self->data, self->data_size);
++    self->data = NULL;
++    self->data_size = 0;
++}
++
++static void gsr_capture_frames_open(gsr_capture_frames *self) {
++    struct stat st;
++    const int fd = open(self->path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
++    if(fd == -1) {
++        gsr_capture_frames_close(self);
++        return;
++    }
++
++    if(fstat(fd, &st) == -1 || !S_ISREG(st.st_mode) || (self->data && st.st_dev == self->device && st.st_ino == self->inode)) {
++        close(fd);
++        return;
++    }
++
++    gsr_capture_frames_close(self);
++    frames_header header;
++    if(pread(fd, &header, sizeof(header), 0) == sizeof(header) && header.magic == FRAMES_MAGIC && header.version == FRAMES_VERSION
++        && header.width > 0 && header.width <= FRAMES_MAX_SIZE && header.height > 0 && header.height <= FRAMES_MAX_SIZE)
++    {
++        const size_t data_size = FRAMES_DATA_OFFSET + (size_t)header.width * header.height * 4 * FRAMES_NUM_SLOTS;
++        if((size_t)st.st_size >= data_size) {
++            void *data = mmap(NULL, data_size, PROT_READ, MAP_SHARED, fd, 0);
++            if(data != MAP_FAILED) {
++                self->data = data;
++                self->data_size = data_size;
++                self->device = st.st_dev;
++                self->inode = st.st_ino;
++                self->size = (vec2i){ (int)header.width, (int)header.height };
++                self->drawn_sequence = 0;
++                gsr_log(GSR_LOG_LEVEL_INFO, "gsr_capture_frames: got pictures of %dx%d", self->size.x, self->size.y);
++            }
++        }
++    }
++    close(fd);
++}
++
++/* NULL if there is nothing to draw right now */
++static const frames_header* gsr_capture_frames_current(const gsr_capture_frames *self) {
++    const frames_header *header = self->data;
++    if(!header || atomic_load(&header->sequence) == 0 || now_ms() > atomic_load(&header->time) + FRAMES_TOO_OLD_MS)
++        return NULL;
++    return header;
++}
++
++static int gsr_capture_frames_start(gsr_capture *cap, gsr_capture_metadata *capture_metadata) {
++    gsr_capture_frames *self = cap->priv;
++    gsr_capture_frames_open(self);
++    /* It never decides how large the video is */
++    capture_metadata->video_size = (vec2i){0, 0};
++    return 0;
++}
++
++static void gsr_capture_frames_tick(gsr_capture *cap) {
++    gsr_capture_frames *self = cap->priv;
++    const uint64_t now = now_ms();
++    if(now - self->last_look >= FRAMES_LOOK_AGAIN_MS) {
++        self->last_look = now;
++        gsr_capture_frames_open(self);
++    }
++}
++
++static bool gsr_capture_frames_is_damaged(gsr_capture *cap) {
++    gsr_capture_frames *self = cap->priv;
++    const frames_header *header = gsr_capture_frames_current(self);
++    /* Also once more when it is gone */
++    return header ? atomic_load(&header->sequence) != self->drawn_sequence : self->drawn;
++}
++
++static void gsr_capture_frames_upload(gsr_capture_frames *self, const frames_header *header) {
++    gsr_egl *egl = self->params.egl;
++    if(self->texture_id == 0 || self->texture_size.x != self->size.x || self->texture_size.y != self->size.y) {
++        if(self->texture_id)
++            egl->glDeleteTextures(1, &self->texture_id);
++        self->texture_id = gl_create_texture(egl, self->size.x, self->size.y, GL_RGBA8, GL_RGBA, GL_LINEAR);
++        self->texture_size = self->size;
++    }
++
++    const uint32_t slot = atomic_load(&header->slot) % FRAMES_NUM_SLOTS;
++    const uint8_t *pixels = (const uint8_t*)self->data + FRAMES_DATA_OFFSET + (size_t)self->size.x * self->size.y * 4 * slot;
++    egl->glBindTexture(GL_TEXTURE_2D, self->texture_id);
++    egl->glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, self->size.x, self->size.y, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
++    egl->glBindTexture(GL_TEXTURE_2D, 0);
++}
++
++static int gsr_capture_frames_capture(gsr_capture *cap, gsr_capture_metadata *capture_metadata, gsr_color_conversion *color_conversion) {
++    gsr_capture_frames *self = cap->priv;
++    const frames_header *header = gsr_capture_frames_current(self);
++    self->drawn = header != NULL;
++    if(!header)
++        return 0;
++
++    const uint32_t sequence = atomic_load(&header->sequence);
++    if(sequence != self->drawn_sequence || self->texture_id == 0) {
++        gsr_capture_frames_upload(self, header);
++        self->drawn_sequence = sequence;
++    }
++
++    const vec2i video_size = capture_metadata->video_size;
++    const double size = atomic_load(&header->size) / 1000.0;
++    const double x = atomic_load(&header->x) / 1000.0;
++    const double y = atomic_load(&header->y) / 1000.0;
++    double scale = video_size.y * size / self->size.y;
++    if(self->size.x * scale > video_size.x)
++        scale = (double)video_size.x / self->size.x;
++    const vec2i output_size = { (int)(self->size.x * scale + 0.5), (int)(self->size.y * scale + 0.5) };
++    const vec2i target_pos = { (int)((video_size.x - output_size.x) * x + 0.5), (int)((video_size.y - output_size.y) * y + 0.5) };
++    if(output_size.x <= 0 || output_size.y <= 0)
++        return 0;
++
++    gsr_color_conversion_draw(color_conversion, self->texture_id,
++        target_pos, output_size,
++        (vec2i){0, 0}, self->size, self->size,
++        GSR_ROT_0, GSR_FLIP_NONE, GSR_SOURCE_COLOR_RGB, false);
++    return 0;
++}
++
++static void gsr_capture_frames_destroy(gsr_capture *cap) {
++    gsr_capture_frames *self = cap->priv;
++    if(self) {
++        gsr_capture_frames_close(self);
++        if(self->texture_id)
++            self->params.egl->glDeleteTextures(1, &self->texture_id);
++        free(self->path);
++        free(self);
++    }
++    free(cap);
++}
++
++gsr_capture* gsr_capture_frames_create(const gsr_capture_frames_params *params) {
++    gsr_capture *cap = calloc(1, sizeof(gsr_capture));
++    gsr_capture_frames *self = calloc(1, sizeof(gsr_capture_frames));
++    char *path = strdup(params->path);
++    if(!cap || !self || !path) {
++        free(cap);
++        free(self);
++        free(path);
++        return NULL;
++    }
++
++    self->params = *params;
++    self->path = path;
++    *cap = (gsr_capture) {
++        .start = gsr_capture_frames_start,
++        .tick = gsr_capture_frames_tick,
++        .capture = gsr_capture_frames_capture,
++        .is_damaged = gsr_capture_frames_is_damaged,
++        .destroy = gsr_capture_frames_destroy,
++        .priv = self
++    };
++    return cap;
++}
 diff --git a/src/cli/ipc.c b/src/cli/ipc.c
 index 2679625..cefd5dd 100644
 --- a/src/cli/ipc.c
@@ -648,6 +928,68 @@ index bbfb9bd..0118a47 100644
  
      parse_audio_input_userdata userdata;
      userdata.merged_audio_inputs = self;
+diff --git a/src/recorder/capture_setup.c b/src/recorder/capture_setup.c
+index c7cae70..8a6fc0c 100644
+--- a/src/recorder/capture_setup.c
++++ b/src/recorder/capture_setup.c
+@@ -6,6 +6,7 @@
+ #include "../../include/capture/ximage.h"
+ #include "../../include/capture/kms.h"
+ #include "../../include/capture/v4l2.h"
++#include "../../include/capture/frames.h"
+ #ifdef GSR_PORTAL
+ #include "../../include/capture/portal.h"
+ #endif
+@@ -423,6 +424,16 @@ static gsr_capture* create_capture_impl(const gsr_recorder_settings *settings, g
+                 *error = GSR_ERROR_GENERIC;
+             return NULL;
+         }
++    } else if(capture_source->type == GSR_CAPTURE_SOURCE_TYPE_FRAMES) {
++        gsr_capture_frames_params frames_params;
++        memset(&frames_params, 0, sizeof(frames_params));
++        frames_params.egl = egl;
++        frames_params.path = capture_source->name;
++        capture = gsr_capture_frames_create(&frames_params);
++        if(!capture) {
++            *error = GSR_ERROR_GENERIC;
++            return NULL;
++        }
+     } else if(capture_source->type == GSR_CAPTURE_SOURCE_TYPE_V4L2) {
+         gsr_capture_v4l2_params v4l2_params;
+         memset(&v4l2_params, 0, sizeof(v4l2_params));
+@@ -473,7 +484,7 @@ static bool video_source_size_is_relative_to_video_size(const gsr_video_source *
+ }
+ 
+ static bool video_source_is_camera(const gsr_video_source *self) {
+-    return self->capture_source->type == GSR_CAPTURE_SOURCE_TYPE_V4L2;
++    return self->capture_source->type == GSR_CAPTURE_SOURCE_TYPE_V4L2 || self->capture_source->type == GSR_CAPTURE_SOURCE_TYPE_FRAMES;
+ }
+ 
+ /* The video size is the area that all capture sources cover */
+diff --git a/src/recorder/capture_source.c b/src/recorder/capture_source.c
+index 4048ec5..851536d 100644
+--- a/src/recorder/capture_source.c
++++ b/src/recorder/capture_source.c
+@@ -289,6 +289,10 @@ static bool parse_capture_source_arg_callback(const char *sub, size_t size, void
+         capture_source.type = GSR_CAPTURE_SOURCE_TYPE_WINDOW;
+         sub += 7;
+         capture_source_size -= 7;
++    } else if(gsr_string_starts_with(sub, capture_source_size, "frames:")) {
++        capture_source.type = GSR_CAPTURE_SOURCE_TYPE_FRAMES;
++        sub += 7;
++        capture_source_size -= 7;
+     } else if(gsr_string_starts_with(sub, capture_source_size, "v4l2:")) {
+         capture_source.type = GSR_CAPTURE_SOURCE_TYPE_V4L2;
+         sub += 5;
+@@ -376,7 +380,7 @@ bool gsr_capture_sources_supports_hdr(const gsr_capture_sources *self, bool moni
+ 
+ bool gsr_capture_sources_has_damage_tracked_target(const gsr_capture_sources *self) {
+     for(size_t i = 0; i < self->num_items; ++i) {
+-        if(self->items[i].type != GSR_CAPTURE_SOURCE_TYPE_V4L2)
++        if(self->items[i].type != GSR_CAPTURE_SOURCE_TYPE_V4L2 && self->items[i].type != GSR_CAPTURE_SOURCE_TYPE_FRAMES)
+             return true;
+     }
+     return false;
 diff --git a/src/recorder/codec_select.c b/src/recorder/codec_select.c
 index 4e36e39..ea0f483 100644
 --- a/src/recorder/codec_select.c

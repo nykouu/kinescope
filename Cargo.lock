@@ -735,6 +735,7 @@ dependencies = [
  "kinescope-core",
  "ksni",
  "rustix",
+ "serde",
  "serde_json",
  "tokio",
  "zbus 5.19.0",

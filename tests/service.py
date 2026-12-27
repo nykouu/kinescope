@@ -3,7 +3,7 @@
 
 Needs dbus-daemon, python3-dbus and python3-gi. Records nothing and leaves the desktop alone.
 """
-import shutil, json, os, pathlib, re, signal, subprocess, sys, tempfile, time
+import shutil, json, os, pathlib, re, signal, struct, subprocess, sys, tempfile, time
 
 here = pathlib.Path(__file__).resolve().parent
 bins = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else here.parent / "target/debug").resolve()
@@ -13,6 +13,8 @@ for d in (fake, root / "run", root / "home"):
     d.mkdir(mode=0o700)
 env = {k: v for k, v in os.environ.items() if not k.startswith(("XDG_", "DBUS_", "WAYLAND_"))}
 env |= {"HOME": str(root / "home"), "XDG_RUNTIME_DIR": str(root / "run"), "FAKE_DIR": str(fake), "KINESCOPE_ENGINE": str(root / "gpu-screen-recorder")}
+# A camera that shows a test picture
+env["KINESCOPE_CAMERA_INPUT"] = "-re -f lavfi -i testsrc2=size=320x180:rate=30"
 env["PATH"] = f"{root / 'bin'}:{env['PATH']}"
 # With the real name, by which engines are recognized
 shutil.copy(here / "fake-engine.py", root / "gpu-screen-recorder")
@@ -290,6 +292,60 @@ def a_restarted_service_goes_on_with_replay():
     wait(lambda: state("Instant Replay") == "on", "replay is back")
     assert state("Recording") == "off"
     assert subprocess.run([bins / "kinescope-service"], env=env, capture_output=True).returncode == 1, "only one at a time"
+
+
+@test
+def camera():
+    frames = root / "run/kinescope/camera.frames"
+    assert pathlib.Path(env["XDG_RUNTIME_DIR"]) == root / "run"
+    helpers = lambda: subprocess.run(["pgrep", "-f", f"kinescope-service --camera {frames}"], capture_output=True, text=True).stdout.split()
+    look = lambda: ask("io.github.nykouu.Kinescope.Service1.LookAtCamera")
+    head = lambda: struct.unpack("10I", frames.read_bytes()[:40]) if frames.exists() else (0,) * 10
+    settings = lambda **more: change(camera=json.loads(cli("settings"))["camera"] | more)
+    assert "No camera is set up" in cli("camera", ok=False)
+    # Somebody looks at the settings, but there is none.
+    look(), time.sleep(0.5)
+    assert "There is no camera" in look()
+    (fake / "cameras").write_text("/dev/video9|320x180@30hz|mjpeg\n")
+    wait(lambda: look() is not None and frames.exists(), "the camera runs, as it was plugged in", 12)
+    assert oct(frames.stat().st_mode)[-3:] == "600", "nobody else may see it"
+    assert look() == "", look()
+    wait(lambda: head()[5] > 5, "there are pictures")
+    assert head()[2:4] == (320, 180)
+    wait(lambda: not frames.exists() and not helpers(), "nobody looks any more", 8)
+
+    settings(on=True, size=40, x=0, y=500)
+    time.sleep(0.5)
+    assert not helpers(), "nothing uses it yet"
+    cli("replay", "on")
+    assert "frames" not in " ".join(starts()[-1]["args"]) and not helpers()
+    cli("record", "start")
+    assert starts()[-1]["args"][:2] == ["-w", f"portal|frames:{frames}"]
+    wait(frames.exists, "it runs for the recording")
+    wait(lambda: head()[5] > 0 and head()[6:9] == (400, 0, 500), "it is in its place")
+    before = len(starts())
+    settings(x=250, cut_out=True, mirror=True)
+    wait(lambda: head()[7] == 250, "it moves")
+    n = head()[5]
+    wait(lambda: head()[5] > n + 2, "it goes on without the background")
+    assert "hidden" in cli("camera")
+    wait(lambda: not frames.exists() and not helpers(), "it is off")
+    assert "shown" in cli("camera", "on")
+    wait(frames.exists, "it is back")
+    # It breaks, and gets going again.
+    subprocess.run(["kill", "-9", *helpers()])
+    wait(lambda: "Going on without the camera" in log.read_text(), "it says so")
+    wait(lambda: len(helpers()) == 1 and 0 < head()[5] < 100, "it is back", 10)
+    assert len(starts()) == before and state("Recording") == "on", "the recording never stopped"
+    cli("record", "stop")
+    wait(lambda: not frames.exists() and not helpers(), "it is off")
+    settings(in_replays=True)
+    wait(lambda: "frames" in " ".join(starts()[-1]["args"]) and frames.exists(), "replay starts again with it")
+    # Without an engine, which would stay behind
+    cli("replay", "off")
+    wait(lambda: look() == "" and frames.exists() and len(helpers()) == 1, "only for the settings")
+    started[-1].send_signal(signal.SIGKILL), started[-1].wait()
+    wait(lambda: not helpers() and not frames.exists(), "it never outlives the service")
 
 
 @test

@@ -100,6 +100,15 @@ impl Client {
         self.call("SetMicMuted", Some((muted,).to_variant())).await.map(drop)
     }
 
+    pub async fn set_camera_hidden(&self, hidden: bool) -> Result<(), String> {
+        self.call("SetCameraHidden", Some((hidden,).to_variant())).await.map(drop)
+    }
+
+    /// Keeps the camera running for a few seconds. Gives what is wrong with it.
+    pub async fn look_at_camera(&self) -> Result<String, String> {
+        self.text("LookAtCamera", None).await
+    }
+
     pub async fn choose_screen(&self) -> Result<(), String> {
         self.call("ChooseScreen", None).await.map(drop)
     }

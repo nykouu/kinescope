@@ -1,5 +1,7 @@
 //! Everything a person can set. Kept as JSON in ~/.config/kinescope/settings.json.
 
+use crate::camera::Camera;
+use crate::engine::Role;
 use crate::format::Format;
 use crate::stream::Stream;
 use serde::{Deserialize, Serialize};
@@ -176,6 +178,7 @@ pub struct Settings {
     pub merge_tracks: bool,
     /// Records silence instead of all microphones
     pub mic_muted: bool,
+    pub camera: Camera,
     pub replay: Replay,
     pub sleep: Sleep,
     pub stream: Stream,
@@ -213,6 +216,7 @@ impl Default for Settings {
             tracks: vec![Track::new("Desktop", "default_output"), Track::new("Microphone", "default_input")],
             merge_tracks: false,
             mic_muted: false,
+            camera: Camera::default(),
             replay: Replay::default(),
             sleep: Sleep::default(),
             stream: Stream::default(),
@@ -282,6 +286,7 @@ impl Settings {
         self.format = self.format.fitted();
         // What the desktop passes on has no HDR.
         self.format.hdr &= self.source != Source::Ask;
+        self.camera = self.camera.checked();
         self.fps = self.fps.clamp(1, 500);
         self.replay.seconds = self.replay.seconds.clamp(2, 86400);
         self.names = self.names.filter(|n| !n.trim().is_empty() && n.trim() != crate::names::PATTERN);
@@ -323,6 +328,18 @@ impl Settings {
 
     pub fn trimmed(&self) -> PathBuf {
         self.trimmed_folder.clone().unwrap_or_else(|| videos_dir().join("Kinescope/Trimmed"))
+    }
+
+    /// Whether the camera has a place in what this makes, even if it is hidden for the moment.
+    pub fn has_camera(&self, role: Role) -> bool {
+        let c = &self.camera;
+        // Its colors would be wrong in HDR.
+        c.on && match role {
+            Role::Recording => c.in_recordings && !self.format.hdr,
+            Role::Replay => c.in_replays && !self.format.hdr,
+            Role::Stream => c.in_streams,
+            Role::Screenshot => false,
+        }
     }
 
     fn game(&self, name: Option<&str>) -> Option<&Game> {

@@ -2,7 +2,7 @@
 
 use kinescope_core::engine::{self, Adjust, Role};
 use kinescope_core::settings::{runtime_dir, Settings};
-use kinescope_core::{clips, control, games, names, stream};
+use kinescope_core::{camera, clips, control, games, names, stream};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -397,6 +397,10 @@ impl Worker {
                 program.display(),
                 settings.format.audio.label()
             ));
+        }
+        if settings.has_camera(self.role) && !camera::has_frames(&program) {
+            settings.camera.on = false;
+            self.problem("Going on without the camera. That needs the newest version of Kinescope's own engine: engine/build.sh builds it".into());
         }
         // An older engine would take a name for a device.
         if settings.tracks.iter().any(|t| t.on) && !engine::has_our_formats(&program) {

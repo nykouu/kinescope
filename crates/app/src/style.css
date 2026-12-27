@@ -9,6 +9,8 @@ flowboxchild { padding: 0; }
 .k-style { padding: 0; border-radius: 12px; }
 .k-style:checked { outline: 3px solid @accent_bg_color; outline-offset: 2px; }
 .k-screen { background-color: #22375f; border-radius: 12px; }
+.k-stage { border-radius: 12px; }
+.k-note { color: white; }
 .k-mini { background-color: #36363a; box-shadow: 0 0 0 1px alpha(white, 0.25); border-radius: 8px; }
 .k-mini-panel { min-width: 110px; min-height: 56px; }
 .k-mini-strip { min-width: 96px; min-height: 16px; margin-top: 10px; }

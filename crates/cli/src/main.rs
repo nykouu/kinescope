@@ -18,6 +18,7 @@ Usage: kinescope-cli <command>
   save [seconds]               Save the replay, or only its last seconds
   screenshot                   Take a picture of the screen
   mic [on|off|toggle]          Mute or unmute the microphone
+  camera [on|off|toggle]       Show or hide the camera in the recording
   volume <track> <percent>     Change the volume of a track, by name or number
   stream [start|stop|toggle]   Go live, or stop
   stream key <site>            Save the key for twitch, youtube or custom. It is asked for
@@ -55,6 +56,7 @@ trait Service {
     fn stream_elapsed(&self) -> zbus::Result<u64>;
     fn take_screenshot(&self) -> zbus::Result<String>;
     fn set_mic_muted(&self, muted: bool) -> zbus::Result<()>;
+    fn set_camera_hidden(&self, hidden: bool) -> zbus::Result<()>;
     fn apply_settings(&self, json: &str) -> zbus::Result<()>;
     fn elapsed(&self) -> zbus::Result<u64>;
     fn note(&self, kind: &str) -> zbus::Result<String>;
@@ -189,6 +191,20 @@ fn run(args: &[&str]) -> Result<(), String> {
             };
             service.set_mic_muted(mute).map_err(say)?;
             println!("The microphone is {}", if mute { "muted" } else { "on" });
+        }
+        ["camera", rest @ ..] => {
+            let s = Settings::parse(&service.settings().map_err(say)?).map_err(|e| e.to_string())?;
+            if !s.camera.on {
+                return Err("No camera is set up. Kinescope's settings have a page for it".into());
+            }
+            let show = match rest {
+                ["on"] => true,
+                ["off"] => false,
+                [] | ["toggle"] => s.camera.hidden,
+                _ => return Err(HELP.into()),
+            };
+            service.set_camera_hidden(!show).map_err(say)?;
+            println!("The camera is {}", if show { "shown" } else { "hidden" });
         }
         ["volume", track, percent] => {
             let volume = percent.trim_end_matches('%').parse::<u32>().ok().filter(|v| *v <= 200).ok_or("The volume goes from 0 to 200 percent")?;

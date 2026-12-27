@@ -2,6 +2,7 @@
 //! The service, the command line and the app all build on this.
 
 pub mod autostart;
+pub mod camera;
 pub mod clips;
 pub mod control;
 pub mod cut;

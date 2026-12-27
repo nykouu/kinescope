@@ -339,12 +339,16 @@ impl View {
         };
         let (_, shot) = button("camera-photo-symbolic", View::shoot);
         let (mic, mic_text) = button("audio-input-microphone-symbolic", View::mute);
+        let (camera, camera_text) = button("camera-web-symbolic", View::hide_camera);
         let (live, live_text) = button("kinescope-stream-symbolic", View::stream);
         shot.set_label("Screenshot");
         let show = move |c: &Client| {
             let muted = settings(c).mic_muted;
             mic_text.set_label(if muted { "Microphone Muted" } else { "Mute Microphone" });
             mic_text.set_icon_name(if muted { "microphone-disabled-symbolic" } else { "audio-input-microphone-symbolic" });
+            let webcam = settings(c).camera;
+            camera.set_visible(webcam.on);
+            camera_text.set_label(if webcam.hidden { "Camera Hidden" } else { "Hide Camera" });
             let state = c.property("Stream");
             live_text.set_label(match state.as_str() {
                 "" | "off" => "Go Live",
@@ -352,7 +356,7 @@ impl View {
                 "on" => "End Stream",
                 _ => "Reconnecting",
             });
-            for (b, on) in [(&mic, muted), (&live, !matches!(state.as_str(), "" | "off"))] {
+            for (b, on) in [(&mic, muted), (&camera, webcam.hidden), (&live, !matches!(state.as_str(), "" | "off"))] {
                 if on {
                     b.add_css_class("k-active")
                 } else {
@@ -375,6 +379,11 @@ impl View {
     fn mute(&self) {
         let mute = !settings(&self.client).mic_muted;
         self.run(move |c| async move { c.set_mic_muted(mute).await });
+    }
+
+    fn hide_camera(&self) {
+        let hide = !settings(&self.client).camera.hidden;
+        self.run(move |c| async move { c.set_camera_hidden(hide).await });
     }
 
     fn stream(&self) {
@@ -407,6 +416,8 @@ impl View {
         bar.prepend(&live);
         let mic = self.icon_button("audio-input-microphone-symbolic", "Mute Microphone", View::mute);
         bar.append(&mic);
+        let camera = self.icon_button("camera-web-symbolic", "Hide Camera", View::hide_camera);
+        bar.append(&camera);
         bar.append(&self.icon_button("camera-photo-symbolic", "Screenshot", View::shoot));
         bar.append(&self.message);
         bar.append(&self.icon_button("emblem-system-symbolic", "All Settings", View::open_window));
@@ -430,6 +441,10 @@ impl View {
                 let muted = settings(c).mic_muted;
                 mic.set_icon_name(if muted { "microphone-disabled-symbolic" } else { "audio-input-microphone-symbolic" });
                 mic.set_tooltip_text(Some(if muted { "Unmute Microphone" } else { "Mute Microphone" }));
+                let webcam = settings(c).camera;
+                camera.set_visible(webcam.on);
+                camera.set_icon_name(if webcam.hidden { "camera-disabled-symbolic" } else { "camera-web-symbolic" });
+                camera.set_tooltip_text(Some(if webcam.hidden { "Show Camera" } else { "Hide Camera" }));
             },
             move |s| t.set_label(&clock(s)),
         );

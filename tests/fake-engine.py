@@ -10,21 +10,23 @@ FAKE_DIR holds a log of every start, and switches the test can flip:
   offline    the stream has nobody to connect to
   slow       takes a second to start, like a person choosing a screen
 """
-import json, os, signal, socket, sys, time
+import json, os, pathlib, signal, socket, sys, time
 
 if "--help" in sys.argv:
     if not os.path.exists(os.environ.get("FAKE_DIR", "") + "/old"):
-        print("volume:<percent> in -a, set-volumes in the control socket, -o env:GSR_OUTPUT")
+        print("volume:<percent> in -a, frames:<file> in -w, set-volumes in the control socket, -o env:GSR_OUTPUT")
     print("[-ac aac|opus|flac|mp3|ac3|pcm_s16|pcm_s24]")
     sys.exit(1)
 
 LISTS = {
+    "--list-v4l2-devices": pathlib.Path(os.environ.get("FAKE_DIR", ""), "cameras"),
     "--list-monitors": "HDMI-A-2|2560x1440\nDP-3|2560x1440",
     "--list-audio-devices": "default_output|Default output\ndefault_input|Default input\nalsa_input.usb|USB Microphone",
     "--list-application-audio": "Discord\nFirefox",
 }
 if len(sys.argv) == 2 and sys.argv[1] in LISTS:
-    print(LISTS[sys.argv[1]])
+    what = LISTS[sys.argv[1]]
+    print(what if isinstance(what, str) else what.read_text() if what.exists() else "")
     sys.exit()
 
 args = {k: v for k, v in zip(sys.argv[1::2], sys.argv[2::2])}

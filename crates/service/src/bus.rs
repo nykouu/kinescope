@@ -1,5 +1,6 @@
 //! What the app, the overlay and the command line talk to.
 
+use crate::camera::Camera;
 use crate::job::{Event, Job, Order, State, Status};
 use crate::screenshot;
 use kinescope_core::engine::{self, Role};
@@ -26,6 +27,7 @@ pub struct Service {
     pub game: Arc<Mutex<Option<String>>>,
     /// Asks for a new look at the games
     pub again: Arc<tokio::sync::Notify>,
+    pub webcam: Camera,
     /// Only one screenshot at a time
     pub camera: tokio::sync::Mutex<()>,
     pub settings: Arc<Mutex<Settings>>,
@@ -56,6 +58,7 @@ impl Service {
         self.shortcuts_on.send_if_modified(|on| std::mem::replace(on, settings.shortcuts) != settings.shortcuts);
         let tray = (settings.tray, settings.mic_muted);
         self.tray.send_if_modified(|t| std::mem::replace(t, tray) != tray);
+        self.webcam.changed.notify_one();
         settings.save(&Settings::path()).map_err(|e| failed(format!("The settings could not be saved: {e}")))
     }
 
@@ -225,6 +228,18 @@ impl Service {
         new.mic_muted = muted;
         self.apply(new)?;
         Ok(self.settings_changed(&emitter).await?)
+    }
+
+    /// Takes the camera out of the picture, or puts it back.
+    async fn set_camera_hidden(&self, hidden: bool, #[zbus(signal_emitter)] emitter: SignalEmitter<'_>) -> Result<(), Error> {
+        self.change(|s| s.camera.hidden = hidden)?;
+        Ok(self.settings_changed(&emitter).await?)
+    }
+
+    /// Runs the camera for a few seconds, so that it can be seen in the settings. Whoever wants to see more calls this again.
+    /// Returns what is wrong with it, or nothing.
+    fn look_at_camera(&self) -> String {
+        self.webcam.look()
     }
 
     /// Forgets the screen, so the desktop asks again.

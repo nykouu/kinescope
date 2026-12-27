@@ -12,8 +12,8 @@ finish-args:
   - --share=network
   - --socket=wayland
   - --socket=x11
-  # The graphics card records
-  - --device=dri
+  # The graphics card records. There is no smaller permission that includes webcams
+  - --device=all
   # Sound of the desktop, the microphone and single apps
   - --socket=pulseaudio
   - --filesystem=xdg-run/pipewire-0

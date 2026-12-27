@@ -2,17 +2,18 @@
 
 use crate::app::App;
 use crate::widgets::{group, page, row, switch};
-use crate::{audio_page, folders, format_page, games_page, keys_page, overlay_page, replay_page, stream_page};
+use crate::{audio_page, camera_page, folders, format_page, games_page, keys_page, overlay_page, replay_page, stream_page};
 use adw::prelude::*;
 use gtk::gio;
 use kinescope_core::autostart;
 use kinescope_core::settings::Settings;
 
 type Page = (&'static str, &'static str, fn(&App) -> gtk::Widget);
-const PAGES: [Page; 9] = [
+const PAGES: [Page; 10] = [
     ("General", "emblem-system-symbolic", general),
     ("Video", "kinescope-format-symbolic", format_page::build),
     ("Audio", "kinescope-audio-symbolic", audio_page::build),
+    ("Camera", "camera-web-symbolic", camera_page::build),
     ("Instant Replay", "document-open-recent-symbolic", replay_page::build),
     ("Streaming", "kinescope-stream-symbolic", stream_page::settings),
     ("Games", "input-gaming-symbolic", games_page::build),

@@ -2,6 +2,7 @@
 
 mod app;
 mod audio_page;
+mod camera_page;
 mod client;
 mod crop;
 mod editor;
@@ -231,5 +232,6 @@ fn about(app: &App) {
         .license_type(gtk::License::Gpl30)
         .build();
     about.add_acknowledgement_section(Some("Recording Engine"), &["GPU Screen Recorder by dec05eba https://git.dec05eba.com/gpu-screen-recorder/about/"]);
+    about.add_acknowledgement_section(Some("Removes the Background"), &["MediaPipe Selfie Segmentation by Google https://ai.google.dev/edge/mediapipe"]);
     about.present(Some(&app.window));
 }

@@ -64,6 +64,18 @@ sudo setcap cap_sys_admin+ep ~/.local/lib/kinescope/gsr-kms-server
 
 HDR works only this way, with HEVC or AV1, as the desktop passes on ordinary colors.
 
+## Camera
+
+The Camera page of the settings puts a webcam on top of the screen. Drag it to its place in the
+preview and choose its size. *Remove the Background* leaves only the person. A small neural
+network does that on the processor, about 20 thousandths of a second for each picture, and nothing
+leaves the computer.
+
+It can be in recordings, streams and replays, each with its own switch, and the camera only runs
+while one of them needs it or its preview is open. All of them share it. Its place, size and look
+can be changed while recording, and `kinescope-cli camera` or the button in the overlay hides it
+and brings it back. Screenshots and HDR videos are without it.
+
 ## Overlay and shortcuts
 
 `kinescope-cli overlay` opens the overlay, and closes it again. It is either a panel
@@ -160,6 +172,7 @@ With an NVIDIA card the driver has to keep video memory during sleep.
 - PCM (16 and 24-bit), FLAC and AC-3 audio
 - Mixing several sources into one track works with those formats
 - Recording only audio no longer crashes
+- Pictures from another program on top of the screen, for the camera
 
 An installed GPU Screen Recorder is left alone, and is used if Kinescope's own
 is missing, without the formats above.
@@ -182,3 +195,5 @@ while both run.
 ## License
 
 GPL-3.0-or-later. GPU Screen Recorder is GPL-3.0-only, by dec05eba.
+What finds the person in the camera's picture is MediaPipe Selfie Segmentation by Google, under the
+[Apache License 2.0](crates/service/model/LICENSE).

@@ -1,6 +1,7 @@
 //! Records in the background, with or without a window. Other programs control it over D-Bus.
 
 mod bus;
+mod camera;
 mod job;
 mod notify;
 mod play;
@@ -23,6 +24,14 @@ use tokio::sync::{mpsc, watch, Notify};
 fn main() {
     match std::env::args().nth(1).as_deref() {
         Some("--version") => return println!("kinescope-service {}", env!("CARGO_PKG_VERSION")),
+        Some("--camera") => {
+            let file = std::env::args_os().nth(2).map(PathBuf::from);
+            if let Err(e) = file.ok_or("Where to?".into()).and_then(|f| camera::helper::run(&f)) {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+            return;
+        }
         Some(_) => return println!("Records in the background. Runs until it is told to quit.\nControl it with Kinescope or kinescope-cli."),
         None => {}
     }
@@ -68,6 +77,7 @@ async fn serve() -> Result<(), String> {
     play.look().await;
     tokio::spawn(play.run());
 
+    let webcam = camera::Camera::default();
     let service = bus::Service {
         recording: recording.clone(),
         replay: replay.clone(),
@@ -75,6 +85,7 @@ async fn serve() -> Result<(), String> {
         events: tell.clone(),
         game,
         again,
+        webcam: webcam.clone(),
         camera: Default::default(),
         settings: settings.clone(),
         quit: quit.clone(),
@@ -99,6 +110,8 @@ async fn serve() -> Result<(), String> {
     tokio::spawn(shortcuts::watch(shortcuts_rx, object.clone()));
     tokio::spawn(shortcuts::follow_pleamar(object.clone()));
     tokio::spawn(tray::watch(tray_rx, [recording.status.clone(), replay.status.clone(), stream.status.clone()], object.clone()));
+    let (jobs, about) = ([recording.clone(), replay.clone(), stream.clone()], tell.clone());
+    tokio::spawn(camera::run(webcam, settings.clone(), jobs, move |e| drop(about.send(Event::Problem(Role::Recording, e)))));
     let asleep = [recording.clone(), replay.clone(), stream.clone()].to_vec();
     tokio::spawn(async move {
         if let Err(e) = sleep::watch(asleep).await {
