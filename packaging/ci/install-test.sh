@@ -51,9 +51,13 @@ user() { setpriv --reuid=65534 --regid=65534 --clear-groups "$@"; }
 user "$engine" --version
 user "$engine" --help 2>&1 | grep -q pcm_s24 || { echo "the engine lacks Kinescope's changes" >&2; exit 1; }
 getcap "$helper" | grep -q cap_sys_admin || { echo "$helper: lacks its right" >&2; exit 1; }
-# Encoders for clips on computers without an NVIDIA card. Fedora and openSUSE
-# leave out what is patented, so this only says what is there.
-ffmpeg -hide_banner -encoders | grep -E ' (libx264|h264_nvenc|libopenh264) ' || true
+# The editor needs an encoder on computers without an NVIDIA card. Fedora and
+# openSUSE leave out x264, but have this one, with the options from cut.rs.
+if ! ffmpeg -hide_banner -encoders | grep ' libx264 '; then
+    ffmpeg -v error -f lavfi -i testsrc2=s=1920x1080:r=60:d=2 -c:v libopenh264 -b:v 5000k -maxrate 7000k -bufsize 10000k -pix_fmt yuv420p small.mp4
+    ffmpeg -v error -f lavfi -i testsrc2=s=2560x1440:r=60:d=2 -c:v libopenh264 -b:v 40M exact.mp4
+    ls -l small.mp4 exact.mp4
+fi
 
 HOME=$(mktemp -d)
 XDG_RUNTIME_DIR=$(mktemp -d)

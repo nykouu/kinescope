@@ -7,13 +7,29 @@ a GTK 4 and libadwaita interface.
 Early version: recording, replay, streaming, screenshots, the overlay, shortcuts, the
 gallery and trimming work.
 
-## Try it
+## Install
+
+[Releases](https://github.com/nykouu/kinescope/releases) have packages for Arch, Debian 13,
+Ubuntu 24.04 and 26.04, Fedora 43 to 45 and openSUSE Tumbleweed, a Flatpak and an AppImage. All of
+them bring the recording engine along. Take the package for exactly your release, because the
+engine is built for the FFmpeg that comes with it.
+
+- Fedora's and openSUSE's own FFmpeg leaves some formats out. If recording or saving in one fails,
+  install the full one from [RPM Fusion](https://rpmfusion.org) or
+  [Packman](https://en.opensuse.org/Additional_package_repositories#Packman).
+- On Wayland, the Flatpak and the AppImage record what is chosen in the desktop's own dialog, but
+  not a display by name or an area. That also means no HDR.
+- The packages allow the engine's helper to read displays (`cap_sys_admin`), as GPU Screen Recorder's
+  own install does, so recording a display by name needs no password.
+
+## Build it yourself
 
 Needs Rust, GTK 4.12, libadwaita 1.5, and the libraries that `engine/build.sh`
-lists if they are missing. The gallery and trimming use the `ffmpeg` and `ffprobe`
-programs. To play clips in the trim editor, GTK's GStreamer module and the GStreamer
+lists if they are missing. The gallery and the editor use the `ffmpeg` and `ffprobe`
+programs. To play clips in the editor, GTK's GStreamer module and the GStreamer
 plugins for the format are needed (`gst-plugins-good`, `gst-plugins-bad` and
-`gst-libav` on Arch). Without them it shows single pictures, and trimming still works.
+`gst-libav` on Arch). Without them it shows single pictures, and cutting still works.
+[packaging/](packaging/README.md) has the scripts for the packages.
 
 ```bash
 engine/build.sh                # the recording engine, to ~/.local/lib/kinescope
@@ -40,7 +56,7 @@ Shortcuts page they can be changed.
 `kinescope-cli source DP-1` records a display without asking the desktop, and
 so does an area drawn under Video in the settings. The
 engine's helper has to be allowed to read displays, or it asks for the password
-every time:
+every time. Packages have done that already, and otherwise this does it:
 
 ```bash
 sudo setcap cap_sys_admin+ep ~/.local/lib/kinescope/gsr-kms-server

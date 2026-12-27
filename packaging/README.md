@@ -9,7 +9,7 @@ Laid out like Blendhub's, Pictogram's, Transmogrify's and Illuminant's
 | Ubuntu 24.04 | `~ubuntu24.04_amd64.deb` | Ubuntu 24.04 |
 | Ubuntu 26.04 | `~ubuntu26.04_amd64.deb` | Ubuntu 26.04 |
 | Debian 13 | `~debian13_amd64.deb` | Debian 13 |
-| Fedora 43, and the newest | `.fc43.rpm`, … | that Fedora |
+| Fedora 43, 44 and 45 | `.fc43.rpm`, `.fc44.rpm`, `.fc45.rpm` | that Fedora |
 | openSUSE Tumbleweed | `.suse.rpm` | Tumbleweed |
 | Anything with Flatpak | `.flatpak` (x86_64, aarch64) | GNOME 51 runtime, builds only |
 | Anything else with glibc | AppImage | built on Arch, starts on Ubuntu 22.04 |

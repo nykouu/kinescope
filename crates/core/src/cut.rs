@@ -236,7 +236,12 @@ pub fn key_frame(path: &Path, info: &Info, at: f64) -> Result<f64, String> {
 /// How to encode the picture again, the best way first. Each has to be tried, as only that shows whether the graphics card can.
 fn encoders(video: &str) -> &'static [&'static [&'static str]] {
     match video {
-        "h264" => &[&["h264_nvenc", "-preset", "p6", "-rc", "vbr", "-cq", "18", "-b:v", "0"], &["libx264", "-preset", "fast", "-crf", "17"]],
+        // The last one is for Fedora and openSUSE, whose FFmpeg comes without x264.
+        "h264" => &[
+            &["h264_nvenc", "-preset", "p6", "-rc", "vbr", "-cq", "18", "-b:v", "0"],
+            &["libx264", "-preset", "fast", "-crf", "17"],
+            &["libopenh264", "-b:v", "40M"],
+        ],
         "hevc" => &[
             &["hevc_nvenc", "-preset", "p6", "-rc", "vbr", "-cq", "20", "-b:v", "0"],
             &["libx265", "-preset", "fast", "-crf", "18", "-x265-params", "log-level=error"],
@@ -331,7 +336,7 @@ impl Cut {
         let (rate, most, buffer) = (rate(1.0), rate(1.4), rate(2.0));
         let crop = self.crop.map(|_| self.crop_filter() + ",").unwrap_or_default();
         let filter = format!("{crop}scale={}:{},fps={}", fit.width, fit.height, fit.fps);
-        let encoders: [&[&str]; 2] = [&["h264_nvenc", "-preset", "p6", "-rc", "vbr"], &["libx264", "-preset", "medium"]];
+        let encoders: [&[&str]; 3] = [&["h264_nvenc", "-preset", "p6", "-rc", "vbr"], &["libx264", "-preset", "medium"], &["libopenh264"]];
         let one = |e: &[&str], filter: &str| {
             let all = [e, &["-b:v", &rate, "-maxrate", &most, "-bufsize", &buffer, "-pix_fmt", "yuv420p"]].concat();
             self.arguments(from, info, to, &all, filter)

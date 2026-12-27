@@ -3,7 +3,7 @@
 # Pictogram, Transmogrify and Illuminant (their packages.yml have the same jobs):
 #   arch      Arch Linux and derivatives             .pkg.tar.zst
 #   deb       Ubuntu 24.04 and 26.04, Debian 13      .deb (one of each)
-#   rpm       Fedora 43, the newest, and Tumbleweed  .rpm (one of each)
+#   rpm       Fedora 43 to 45, and Tumbleweed       .rpm (one of each)
 #   flatpak   any system with Flatpak                .flatpak (x86_64 and aarch64)
 #   appimage  anything else with glibc (Ubuntu 22.04 and newer)
 # then installs each package on a fresh copy of the system it is for, checks
@@ -102,7 +102,8 @@ jobs:
       matrix:
         include:
           - { name: fedora43, image: 'registry.fedoraproject.org/fedora:43' }
-          - { name: fedora, image: 'registry.fedoraproject.org/fedora:latest' }
+          - { name: fedora44, image: 'registry.fedoraproject.org/fedora:44' }
+          - { name: fedora45, image: 'registry.fedoraproject.org/fedora:45' }
           - { name: opensuse, image: 'registry.opensuse.org/opensuse/tumbleweed:latest' }
     runs-on: ubuntu-latest
     container: ${{ matrix.image }}
@@ -241,7 +242,8 @@ jobs:
           - { artifact: ubuntu26.04, image: 'docker.io/library/ubuntu:26.04' }
           - { artifact: debian13, image: 'docker.io/library/debian:trixie' }
           - { artifact: fedora43, image: 'registry.fedoraproject.org/fedora:43' }
-          - { artifact: fedora, image: 'registry.fedoraproject.org/fedora:latest' }
+          - { artifact: fedora44, image: 'registry.fedoraproject.org/fedora:44' }
+          - { artifact: fedora45, image: 'registry.fedoraproject.org/fedora:45' }
           - { artifact: opensuse, image: 'registry.opensuse.org/opensuse/tumbleweed:latest' }
     name: install (${{ matrix.image }})
     runs-on: ubuntu-latest
