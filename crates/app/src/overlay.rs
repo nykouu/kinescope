@@ -16,8 +16,13 @@ const ID: &str = "io.github.nykouu.Kinescope.Overlay";
 const LINGER: Duration = Duration::from_secs(300);
 
 fn main() -> glib::ExitCode {
-    if std::env::args().nth(1).as_deref() == Some("--select-area") {
-        return select::run();
+    match std::env::args().nth(1).as_deref() {
+        Some("--select-area") => return select::run(),
+        Some("--version") => {
+            println!("kinescope-overlay {}", env!("CARGO_PKG_VERSION"));
+            return glib::ExitCode::SUCCESS;
+        }
+        _ => {}
     }
     let app = adw::Application::builder().application_id(ID).build();
     app.connect_startup(|_| look());
@@ -205,10 +210,9 @@ impl View {
     }
 
     fn open_window(&self) {
-        let program = kinescope_core::autostart::service().with_file_name("kinescope");
         self.hide();
-        if let Err(e) = std::process::Command::new(&program).arg("--settings").spawn() {
-            self.say(&format!("Could not start {}: {e}", program.display()));
+        if let Err(e) = kinescope_core::programs::command("kinescope").arg("--settings").spawn() {
+            self.say(&format!("Could not open the window: {e}"));
         }
     }
 

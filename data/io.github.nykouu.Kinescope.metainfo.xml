@@ -12,4 +12,11 @@
   <launchable type="desktop-id">io.github.nykouu.Kinescope.desktop</launchable>
   <url type="homepage">https://github.com/nykouu/kinescope</url>
   <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.1.0" date="2026-12-27">
+      <description>
+        <p>First public release: recording, instant replay, streaming, screenshots, a gallery and an editor</p>
+      </description>
+    </release>
+  </releases>
 </component>

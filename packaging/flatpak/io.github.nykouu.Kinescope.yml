@@ -1,0 +1,174 @@
+id: io.github.nykouu.Kinescope
+runtime: org.gnome.Platform
+runtime-version: '51'
+sdk: org.gnome.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: kinescope
+
+finish-args:
+  - --share=ipc
+  # Streaming
+  - --share=network
+  - --socket=wayland
+  - --socket=x11
+  # The graphics card records
+  - --device=dri
+  # Sound of the desktop, the microphone and single apps
+  - --socket=pulseaudio
+  - --filesystem=xdg-run/pipewire-0
+  # Clips can be in any folder, and names of games come from Steam's files
+  - --filesystem=host
+  # Whether OBS records, from its log
+  - --filesystem=~/.var/app/com.obsproject.Studio/config/obs-studio:ro
+  - --filesystem=~/.var/app/com.valvesoftware.Steam/.local/share/Steam:ro
+  # Which game is running, and whether another program records
+  - --talk-name=org.freedesktop.Flatpak
+  # Tray icon, notifications and Show in Files
+  - --talk-name=org.kde.StatusNotifierWatcher
+  - --talk-name=org.freedesktop.Notifications
+  - --talk-name=org.freedesktop.FileManager1
+  # Goes on after the computer was asleep
+  - --system-talk-name=org.freedesktop.login1
+
+cleanup:
+  - /include
+  - /lib/cmake
+  - /lib/pkgconfig
+  - /share/man
+  - /share/doc
+  - '*.la'
+  - '*.a'
+
+modules:
+  - name: gtk4-layer-shell
+    buildsystem: meson
+    config-opts:
+      - -Dexamples=false
+      - -Ddocs=false
+      - -Dtests=false
+      - -Dintrospection=false
+      - -Dvapi=false
+    sources:
+      - type: git
+        url: https://github.com/wmww/gtk4-layer-shell.git
+        tag: v1.3.0
+
+  # The runtime's FFmpeg can't make H.264 and H.265.
+  - name: nv-codec-headers
+    no-autogen: true
+    make-install-args:
+      - PREFIX=/app
+    sources:
+      - type: archive
+        url: https://github.com/FFmpeg/nv-codec-headers/archive/refs/tags/n13.0.19.0.tar.gz
+        sha256: 86d15d1a7c0ac73a0eafdfc57bebfeba7da8264595bf531cf4d8db1c22940116
+
+  - name: x264
+    config-opts:
+      - --enable-shared
+      - --enable-pic
+      - --disable-cli
+    sources:
+      - type: archive
+        url: https://code.videolan.org/videolan/x264/-/archive/b35605ace3ddf7c1a5d67a2eb553f034aef41d55/x264-b35605ace3ddf7c1a5d67a2eb553f034aef41d55.tar.bz2
+        sha256: 6eeb82934e69fd51e043bd8c5b0d152839638d1ce7aa4eea65a3fedcf83ff224
+
+  - name: x265
+    buildsystem: cmake-ninja
+    subdir: source
+    config-opts:
+      - -DCMAKE_BUILD_TYPE=Release
+      - -DENABLE_CLI=OFF
+      # Also for 10 bits
+      - -DHIGH_BIT_DEPTH=ON
+    sources:
+      - type: archive
+        url: https://downloads.videolan.org/pub/videolan/x265/x265_4.2.tar.gz
+        sha256: 40b1ea0453e0309f0eba934e0ddf533f8f6295966679e8894e8f1c1c8d5e1210
+
+  - name: svt-av1
+    buildsystem: cmake-ninja
+    builddir: true
+    config-opts:
+      - -DCMAKE_BUILD_TYPE=Release
+      - -DBUILD_APPS=OFF
+      - -DBUILD_TESTING=OFF
+    sources:
+      - type: archive
+        url: https://gitlab.com/AOMediaCodec/SVT-AV1/-/archive/v4.3.0/SVT-AV1-v4.3.0.tar.bz2
+        sha256: 9223ce06e6172ad41357ed23b3b00f036e03794b86b0e20ea9ccb3f648b8955d
+
+  - name: zimg
+    sources:
+      - type: git
+        url: https://github.com/sekrit-twc/zimg.git
+        tag: release-3.0.6
+        commit: f819b14e8f39d1282400b0d9543e8ef73c1b2bbd
+
+  - name: ffmpeg
+    config-opts:
+      - --enable-shared
+      - --disable-static
+      - --disable-doc
+      - --disable-ffplay
+      - --disable-debug
+      - --enable-gpl
+      - --enable-version3
+      - --enable-libx264
+      - --enable-libx265
+      - --enable-libsvtav1
+      - --enable-libdav1d
+      - --enable-libopus
+      - --enable-libmp3lame
+      - --enable-libzimg
+      - --enable-libdrm
+      - --enable-vaapi
+      - --enable-vulkan
+      - --enable-ffnvcodec
+      - --enable-nvenc
+      - --enable-nvdec
+      - --enable-openssl
+    sources:
+      - type: archive
+        url: https://ffmpeg.org/releases/ffmpeg-9.0.tar.xz
+        sha256: 7f607a00dd0d28a729d5a4811205812eef01cf6ef6155025febb6f36a9062d52
+
+  - name: engine
+    buildsystem: meson
+    config-opts:
+      - -Dsystemd=false
+      - -Dcapabilities=false
+      - -Dnvidia_suspend_fix=false
+    # Next to Kinescope's programs is where they look for it.
+    post-install:
+      - install -Dm755 -t /app/lib/kinescope /app/bin/gpu-screen-recorder /app/bin/gsr-kms-server
+      - rm -rf /app/bin/gpu-screen-recorder /app/bin/gsr-* /app/share/gpu-screen-recorder
+    sources:
+      - type: archive
+        url: https://dec05eba.com/snapshot/gpu-screen-recorder.git.r1581.b54d244.tar.gz
+        sha512: 6b2c7a07933a9411ad13a4293b295fd6c754c52cd943530d237a925cb29644a832e6e384461bb90ea4a2e42b9b13b0fd41ce712471ef8c6ac89de03555a18d33
+        strip-components: 0
+      - type: patch
+        path: ../../engine/kinescope.patch
+
+  - name: kinescope
+    buildsystem: simple
+    build-options:
+      append-path: /usr/lib/sdk/rust-stable/bin
+      env:
+        CARGO_HOME: /run/build/kinescope/cargo
+    build-commands:
+      - cargo build --release --locked --offline --workspace --features kinescope/layer-shell
+      # (the engine is a module of its own)
+      - ./install.sh --prefix /app --without-engine
+      - install -Dm644 LICENSE -t /app/share/licenses/$FLATPAK_ID
+    sources:
+      - cargo-sources.json
+      - type: dir
+        path: ../..
+        skip:
+          - target
+          - out
+          - .git
+          - .flatpak-builder

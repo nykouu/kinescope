@@ -1,22 +1,24 @@
 //! Finds out which game is running, from what Steam, Lutris and Heroic tell the games they start.
 
+use crate::programs;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::{env, fs};
 
 /// The game that was started last, if one is running.
 pub fn running() -> Option<String> {
-    use std::os::unix::fs::MetadataExt;
-    let me = fs::metadata("/proc/self").ok()?.uid();
+    let found: Vec<_> = programs::environments(&["SteamGameId", "SteamAppId", "LUTRIS_GAME_UUID", "GAME_NAME", "HEROIC_GAME_TITLE"])
+        .into_iter()
+        .filter_map(|(pid, e)| Some((pid, hint(&e)?)))
+        .collect();
+    if found.is_empty() {
+        return None;
+    }
+    let stats: HashMap<_, _> = programs::processes("stat").into_iter().collect();
     // When the first process of each game started: helpers may start much later.
     let mut games: HashMap<Hint, u64> = HashMap::new();
-    for entry in fs::read_dir("/proc").ok()?.flatten() {
-        let dir = entry.path();
-        if !entry.file_name().as_encoded_bytes()[0].is_ascii_digit() || entry.metadata().map(|m| m.uid()).ok() != Some(me) {
-            continue;
-        }
-        let Some(hint) = fs::read(dir.join("environ")).ok().and_then(|e| hint(&e)) else { continue };
-        let start = fs::read_to_string(dir.join("stat")).ok().and_then(|s| started(&s)).unwrap_or_default();
+    for (pid, hint) in found {
+        let start = stats.get(&pid).and_then(|s| started(&String::from_utf8_lossy(s))).unwrap_or_default();
         let first = games.entry(hint).or_insert(start);
         *first = start.min(*first);
     }

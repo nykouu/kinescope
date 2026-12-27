@@ -1,10 +1,11 @@
 //! Finds out whether another program records or streams the screen.
 
+use crate::programs;
 use crate::settings::{config_home, home};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::SystemTime;
 use std::{fs, process};
 
@@ -27,26 +28,27 @@ pub struct Other {
 /// The first one that is found. Doesn't count engines this process has started. `sharing`: apps that share the screen,
 /// such as Discord, count as well.
 pub fn capturing(sharing: bool) -> Option<Other> {
-    let mut names = HashMap::new();
-    for entry in fs::read_dir("/proc").ok()?.flatten() {
-        if let Some(pid) = entry.file_name().to_str().and_then(|n| n.parse::<u64>().ok()) {
-            if let Ok(name) = fs::read_to_string(entry.path().join("comm")) {
-                names.insert(pid, name.trim().to_owned());
-            }
-        }
-    }
+    let names: HashMap<u64, String> =
+        programs::processes("comm").into_iter().map(|(pid, name)| (pid, String::from_utf8_lossy(&name).trim().to_owned())).collect();
     if names.values().any(|n| is_obs(n)) {
         if let Some(what) = newest_log(&obs_folders()).and_then(|f| fs::read(f).ok()).and_then(|t| obs(&String::from_utf8_lossy(&t))) {
             return Some(Other { what: format!("OBS is {what}"), sure: true });
         }
     }
-    let ours = |pid: u64| fs::read_to_string(format!("/proc/{pid}/stat")).ok().and_then(|s| parent(&s)) == Some(process::id().into());
+    let ours = |pid: u64| {
+        // Inside a Flatpak, processes have other numbers than outside.
+        if programs::is_flatpak() {
+            let group = programs::system("cat").arg(format!("/proc/{pid}/cgroup")).stdin(Stdio::null()).output();
+            return group.is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("io.github.nykouu.Kinescope"));
+        }
+        fs::read_to_string(format!("/proc/{pid}/stat")).ok().and_then(|s| parent(&s)) == Some(process::id().into())
+    };
     let recorder = names.iter().find_map(|(pid, name)| {
         let found = RECORDERS.iter().find(|(n, _)| n == name)?;
         (!(name == ENGINE && ours(*pid))).then_some(found.1)
     });
     let name = recorder.map(str::to_owned).or_else(|| {
-        let out = Command::new("pw-dump").stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+        let out = programs::system("pw-dump").stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
         watcher(&serde_json::from_slice(&out.stdout).ok()?, &names, sharing)
     })?;
     Some(Other { what: format!("{name} is capturing the screen"), sure: false })
@@ -57,7 +59,10 @@ fn is_obs(name: &str) -> bool {
 }
 
 fn obs_folders() -> [PathBuf; 2] {
-    [config_home().join("obs-studio/logs"), home().join(".var/app/com.obsproject.Studio/config/obs-studio/logs")]
+    [
+        if programs::is_flatpak() { home().join(".config") } else { config_home() }.join("obs-studio/logs"),
+        home().join(".var/app/com.obsproject.Studio/config/obs-studio/logs"),
+    ]
 }
 
 /// OBS begins a new one every time, so the newest belongs to the one that is running.

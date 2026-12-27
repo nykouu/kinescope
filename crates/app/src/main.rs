@@ -29,6 +29,10 @@ use std::rc::Rc;
 
 const ID: &str = "io.github.nykouu.Kinescope";
 fn main() -> glib::ExitCode {
+    if std::env::args().nth(1).as_deref() == Some("--version") {
+        println!("kinescope {}", env!("CARGO_PKG_VERSION"));
+        return glib::ExitCode::SUCCESS;
+    }
     gio::resources_register_include!("kinescope.gresource").expect("built in");
     let gtk_app = adw::Application::builder().application_id(ID).flags(gio::ApplicationFlags::HANDLES_COMMAND_LINE).build();
     gtk_app.connect_startup(|app| {

@@ -1,0 +1,52 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Maintainer: nykouu <nykouu@users.noreply.github.com>
+pkgname=kinescope
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Record the screen and save replays"
+arch=('x86_64' 'aarch64')
+url="https://github.com/nykouu/kinescope"
+license=('GPL-3.0-or-later' 'GPL-3.0-only')
+depends=('gtk4>=4.12' 'libadwaita>=1.5' 'gtk4-layer-shell' 'ffmpeg' 'gst-plugins-good' 'gst-plugins-bad' 'gst-libav' 'hicolor-icon-theme'
+         'libx11' 'libxcomposite' 'libxrandr' 'libxfixes' 'libxdamage' 'libpulse' 'libva' 'libdrm' 'libcap' 'libglvnd'
+         'wayland' 'dbus' 'pipewire' 'vulkan-icd-loader')
+makedepends=('cargo' 'pkgconf' 'meson' 'curl' 'vulkan-headers')
+optdepends=('xdg-desktop-portal: recording on Wayland, with the portal of your desktop'
+            'libva-mesa-driver: AMD graphics cards'
+            'intel-media-driver: Intel graphics cards'
+            'nvidia-utils: NVIDIA graphics cards'
+            'polkit: recording a display by name, if the helper has lost its rights')
+options=('!lto' '!debug')
+install=kinescope.install
+# Kinescope brings its own GPU Screen Recorder: 6.2.4 with engine/kinescope.patch
+_engine=gpu-screen-recorder.git.r1581.b54d244.tar.gz
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz"
+        "https://dec05eba.com/snapshot/$_engine")
+noextract=("$_engine")
+sha512sums=('SKIP'
+            '6b2c7a07933a9411ad13a4293b295fd6c754c52cd943530d237a925cb29644a832e6e384461bb90ea4a2e42b9b13b0fd41ce712471ef8c6ac89de03555a18d33')
+
+prepare() {
+    cd "$pkgname-$pkgver"
+    export RUSTUP_TOOLCHAIN=stable
+    cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+    cd "$pkgname-$pkgver"
+    export RUSTUP_TOOLCHAIN=stable
+    export CARGO_TARGET_DIR=target
+    packaging/build.sh "$srcdir/$_engine" --offline
+}
+
+check() {
+    cd "$pkgname-$pkgver"
+    export RUSTUP_TOOLCHAIN=stable
+    cargo test --frozen --release -p kinescope-core
+}
+
+package() {
+    cd "$pkgname-$pkgver"
+    ./install.sh --prefix /usr --destdir "$pkgdir"
+    install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+}

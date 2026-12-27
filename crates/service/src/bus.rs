@@ -2,8 +2,8 @@
 
 use crate::job::{Event, Job, Order, State, Status};
 use crate::screenshot;
-use kinescope_core::autostart;
 use kinescope_core::engine::{self, Role};
+use kinescope_core::programs;
 use kinescope_core::settings::{Replay, Settings};
 use kinescope_core::stream::{self, Site};
 use std::path::Path;
@@ -147,8 +147,7 @@ fn seconds(status: &Status) -> u64 {
 
 /// Opens the overlay, or closes the one that is open: it only runs once.
 fn overlay() -> Result<(), String> {
-    let program = autostart::service().with_file_name("kinescope-overlay");
-    let mut child = tokio::process::Command::new(&program).spawn().map_err(|e| format!("Could not start {}: {e}", program.display()))?;
+    let mut child = tokio::process::Command::from(programs::command("kinescope-overlay")).spawn().map_err(|e| format!("Could not open the overlay: {e}"))?;
     tokio::spawn(async move { child.wait().await });
     Ok(())
 }

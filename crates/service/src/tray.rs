@@ -2,7 +2,7 @@
 
 use crate::bus::Service;
 use crate::job::{State, Status};
-use kinescope_core::autostart;
+use kinescope_core::programs;
 use ksni::menu::{CheckmarkItem, StandardItem};
 use ksni::{Handle, MenuItem, ToolTip, TrayMethods};
 use tokio::sync::{mpsc, watch};
@@ -163,13 +163,12 @@ pub async fn watch(mut wanted: watch::Receiver<(bool, bool)>, mut jobs: [watch::
 }
 
 fn open(token: Option<String>) {
-    let program = autostart::service().with_file_name("kinescope");
-    let mut command = tokio::process::Command::new(&program);
+    let mut command = tokio::process::Command::from(programs::command("kinescope"));
     if let Some(token) = token {
         command.env("XDG_ACTIVATION_TOKEN", token);
     }
     match command.spawn() {
         Ok(mut child) => drop(tokio::spawn(async move { child.wait().await })),
-        Err(e) => eprintln!("Could not start {}: {e}", program.display()),
+        Err(e) => eprintln!("Could not open the window: {e}"),
     }
 }

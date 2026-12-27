@@ -5,7 +5,7 @@ use crate::shortcuts::{self, Key, GROUPS};
 use crate::widgets::{group, page, row, switch};
 use adw::prelude::*;
 use gtk::{gdk, glib};
-use kinescope_core::autostart;
+use kinescope_core::programs;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -38,7 +38,7 @@ fn open_desktop_settings() -> bool {
         d if d.contains("gnome") => &["gnome-control-center", "keyboard"],
         _ => return false,
     };
-    std::process::Command::new(command[0]).args(&command[1..]).spawn().is_ok()
+    programs::system(command[0]).args(&command[1..]).spawn().is_ok()
 }
 
 fn everywhere(app: &App) -> adw::PreferencesGroup {
@@ -52,7 +52,7 @@ fn everywhere(app: &App) -> adw::PreferencesGroup {
         row.add_suffix(&keys);
         row.add_suffix(&copy);
         // The full path, as desktops often don't look in ~/.local/bin.
-        let text = format!("{} {command}", autostart::service().with_file_name("kinescope-cli").display());
+        let text = format!("{} {command}", programs::shown("kinescope-cli"));
         let a = app.clone();
         copy.connect_clicked(move |b| {
             b.clipboard().set_text(&text);

@@ -13,8 +13,12 @@ jobs:
     runs-on: ubuntu-latest
     container: docker.io/library/ubuntu:24.04
     steps:
-      - run: apt-get update && apt-get install -y --no-install-recommends git ca-certificates curl build-essential dbus python3-dbus python3-gi procps ffmpeg libgtk-4-dev libadwaita-1-dev desktop-file-utils appstream
+      - run: apt-get update && apt-get install -y --no-install-recommends git ca-certificates
       - uses: actions/checkout@v7
+      - name: Install build dependencies
+        run: |
+          packaging/deb/build.sh deps
+          apt-get install -y --no-install-recommends dbus python3-dbus python3-gi procps ffmpeg
       - name: Install Rust
         run: curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --component clippy,rustfmt
       - name: Formatting
@@ -25,7 +29,13 @@ jobs:
         run: . "$HOME/.cargo/env" && cargo test --locked --workspace
       - name: Service
         run: . "$HOME/.cargo/env" && cargo build --locked --workspace && tests/service.py
+      - name: The Flatpak's list of crates matches Cargo.lock
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          python3 packaging/flatpak/cargo-sources.py
+          git diff --exit-code packaging/flatpak/cargo-sources.json
       - name: Validate desktop entry and AppStream data
         run: |
           desktop-file-validate data/io.github.nykouu.Kinescope.desktop
           appstreamcli validate --no-net data/io.github.nykouu.Kinescope.metainfo.xml
+          packaging/check-version.sh "$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"

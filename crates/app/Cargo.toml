@@ -28,3 +28,39 @@ serde_json = "1"
 
 [build-dependencies]
 glib-build-tools = "0.22"
+
+[package.metadata.deb]
+name = "kinescope"
+maintainer = "nykouu <nykouu@users.noreply.github.com>"
+copyright = "2026 nykouu"
+license-file = ["../../LICENSE", "0"]
+extended-description = """\
+Kinescope records the screen with little work for the graphics card, and keeps \
+the last moments ready to save. It remembers which screen to record, goes on \
+after the computer was asleep, and has a gallery and an editor for the clips. \
+It brings its own copy of GPU Screen Recorder."""
+section = "video"
+priority = "optional"
+depends = "$auto, libgtk-4-1 (>= 4.12), libadwaita-1-0 (>= 1.5), ffmpeg, libcap2-bin, libgtk-4-media-gstreamer, gstreamer1.0-plugins-good, hicolor-icon-theme"
+recommends = "gstreamer1.0-libav, gstreamer1.0-plugins-bad, pipewire-bin, xdg-desktop-portal, mesa-va-drivers | nvidia-driver-libs"
+maintainer-scripts = "../../packaging/deb/scripts"
+# (packaging/deb/build.sh builds all of these first)
+assets = [
+    ["target/release/kinescope", "usr/bin/", "755"],
+    ["target/release/kinescope-overlay", "usr/bin/", "755"],
+    ["../../target/release/kinescope-service", "usr/bin/", "755"],
+    ["../../target/release/kinescope-cli", "usr/bin/", "755"],
+    ["../../target/engine/gpu-screen-recorder", "usr/lib/kinescope/", "755"],
+    ["../../target/engine/gsr-kms-server", "usr/lib/kinescope/", "755"],
+    ["../../target/engine/gpu-screen-recorder.LICENSE", "usr/lib/kinescope/", "644"],
+    ["../../target/io.github.nykouu.Kinescope.Service.service", "usr/share/dbus-1/services/", "644"],
+    ["../../data/io.github.nykouu.Kinescope.desktop", "usr/share/applications/", "644"],
+    ["../../data/io.github.nykouu.Kinescope.metainfo.xml", "usr/share/metainfo/", "644"],
+    ["../../data/icons/io.github.nykouu.Kinescope.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
+    ["../../data/icons/hicolor/64x64/apps/io.github.nykouu.Kinescope.png", "usr/share/icons/hicolor/64x64/apps/", "644"],
+    ["../../data/icons/hicolor/128x128/apps/io.github.nykouu.Kinescope.png", "usr/share/icons/hicolor/128x128/apps/", "644"],
+    ["../../data/icons/hicolor/256x256/apps/io.github.nykouu.Kinescope.png", "usr/share/icons/hicolor/256x256/apps/", "644"],
+    ["../../data/icons/hicolor/512x512/apps/io.github.nykouu.Kinescope.png", "usr/share/icons/hicolor/512x512/apps/", "644"],
+    ["../../data/icons/symbolic/*.svg", "usr/share/icons/hicolor/symbolic/apps/", "644"],
+    ["../../README.md", "usr/share/doc/kinescope/", "644"],
+]

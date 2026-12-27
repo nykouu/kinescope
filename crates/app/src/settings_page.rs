@@ -77,7 +77,7 @@ fn general(app: &App) -> gtk::Widget {
     let login = adw::SwitchRow::builder().title("Start at Login").subtitle("So replay and shortcuts are always there").active(autostart::is_on()).build();
     let a = app.clone();
     login.connect_active_notify(move |row| {
-        if let Err(e) = autostart::set(row.is_active(), &autostart::service()) {
+        if let Err(e) = autostart::set(row.is_active()) {
             a.toast(&format!("That could not be changed: {e}"));
         }
     });

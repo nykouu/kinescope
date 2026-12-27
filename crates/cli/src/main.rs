@@ -98,8 +98,8 @@ fn run(args: &[&str]) -> Result<(), String> {
         ["login", rest @ ..] => {
             match rest {
                 [] => {}
-                ["on"] => autostart::set(true, &autostart::service()).map_err(|e| e.to_string())?,
-                ["off"] => autostart::set(false, &autostart::service()).map_err(|e| e.to_string())?,
+                ["on"] => autostart::set(true).map_err(|e| e.to_string())?,
+                ["off"] => autostart::set(false).map_err(|e| e.to_string())?,
                 _ => return Err(HELP.into()),
             }
             println!("Starting at login is {}", if autostart::is_on() { "on" } else { "off" });

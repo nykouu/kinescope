@@ -4,6 +4,7 @@ use crate::widgets::{group, page, row};
 use adw::prelude::*;
 use gtk::{gio, glib};
 use kinescope_core::engine;
+use kinescope_core::programs;
 use kinescope_core::settings::Source;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -240,14 +241,15 @@ pub fn length(seconds: u32) -> String {
 
 /// Lets somebody draw it on the screen. The overlay's program does that, as it can cover everything.
 fn select_area(app: &App) {
-    let program = kinescope_core::autostart::service().with_file_name("kinescope-overlay");
+    let mut command = programs::command("kinescope-overlay");
+    command.arg("--select-area");
     let app = app.clone();
     app.window.minimize();
     glib::spawn_future_local(async move {
-        let args = [program.as_os_str(), "--select-area".as_ref()];
+        let args: Vec<_> = std::iter::once(command.get_program()).chain(command.get_args()).collect();
         let result = async {
-            let process = gio::Subprocess::newv(&args, gio::SubprocessFlags::STDOUT_PIPE)
-                .map_err(|e| format!("Could not start {}: {}", program.display(), e.message()))?;
+            let process =
+                gio::Subprocess::newv(&args, gio::SubprocessFlags::STDOUT_PIPE).map_err(|e| format!("The screen could not be covered: {}", e.message()))?;
             let (out, _) = process.communicate_utf8_future(None).await.map_err(|e| e.message().to_owned())?;
             // Nothing: somebody changed their mind.
             Ok::<_, String>(out.and_then(|t| parse_area(&t)))
@@ -278,7 +280,7 @@ pub fn screen(app: &App) -> adw::PreferencesGroup {
     let group = group("");
 
     // The displays come from the engine, which takes a moment.
-    let names = gtk::StringList::new(&["Ask the Desktop Once", "An Area…"]);
+    let names = gtk::StringList::new(if programs::can_name_displays() { &["Ask the Desktop Once", "An Area…"][..] } else { &["Ask the Desktop Once"] });
     let screen = adw::ComboRow::builder().title("Screen").model(&names).build();
     let again = gtk::Button::builder().icon_name("view-refresh-symbolic").css_classes(["flat"]).valign(gtk::Align::Center).tooltip_text("Choose Again").build();
     screen.add_suffix(&again);
@@ -329,7 +331,9 @@ pub fn screen(app: &App) -> adw::PreferencesGroup {
     app.watch(show);
     let a = app.clone();
     glib::spawn_future_local(async move {
-        let displays = gtk::gio::spawn_blocking(|| engine::find().map(|e| engine::displays(&e)).unwrap_or_default()).await.unwrap_or_default();
+        let displays = gtk::gio::spawn_blocking(|| engine::find().filter(|_| programs::can_name_displays()).map(|e| engine::displays(&e)).unwrap_or_default())
+            .await
+            .unwrap_or_default();
         a.quietly(|| displays.iter().for_each(|(name, size)| names.append(&format!("{name}, {}", size.replace('x', "×")))));
         ready.set(true);
         a.refresh();

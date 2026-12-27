@@ -26,9 +26,7 @@ impl Client {
         if proxy.name_owner().is_some() {
             return Ok(Client(proxy));
         }
-        let program = std::env::current_exe().ok().and_then(|p| Some(p.parent()?.join("kinescope-service"))).filter(|p| p.is_file());
-        let program = program.unwrap_or_else(|| "kinescope-service".into());
-        std::process::Command::new(&program).spawn().map_err(|e| format!("Could not start {}: {e}", program.display()))?;
+        kinescope_core::programs::command("kinescope-service").spawn().map_err(|e| format!("Could not start the background service: {e}"))?;
         for _ in 0..100 {
             glib::timeout_future(Duration::from_millis(50)).await;
             // A new one each time: its properties are only read at the beginning.
