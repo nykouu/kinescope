@@ -18,6 +18,7 @@ mod shortcuts;
 mod stream_page;
 mod timeline;
 mod tracks;
+mod view;
 mod widgets;
 
 use adw::prelude::*;

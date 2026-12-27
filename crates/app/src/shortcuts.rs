@@ -54,8 +54,11 @@ pub static GROUPS: [(&str, &[Key]); 3] = [
             key("remove", "Remove a Part, or Bring It Back", "Delete BackSpace", ""),
             key("undo", "Undo", "<Control>z", ""),
             key("redo", "Redo", "<Control><Shift>z", ""),
-            key("zoom-in", "Look Closer", "plus equal KP_Add", ""),
-            key("zoom-out", "Show More Time", "minus KP_Subtract", ""),
+            key("zoom-in", "Timeline: Look Closer", "plus equal KP_Add", ""),
+            key("zoom-out", "Timeline: Show More Time", "minus KP_Subtract", ""),
+            key("picture-in", "Preview: Zoom In", "<Control>plus <Control>equal <Control>KP_Add", ""),
+            key("picture-out", "Preview: Zoom Out", "<Control>minus <Control>KP_Subtract", ""),
+            key("picture-whole", "Preview: Show the Whole Picture", "<Control>0 <Control>KP_0", ""),
             key("start", "Start Here", "i", ""),
             key("end", "End Here", "o", ""),
             key("export", "Save as New Clip", "<Control>s", ""),
@@ -79,7 +82,7 @@ fn now(key: &Key) -> String {
 
 /// Without the variants that are only there for other keyboards
 pub fn shown(keys: &str) -> String {
-    keys.split_whitespace().filter(|k| !k.starts_with("KP_") && *k != "equal").collect::<Vec<_>>().join(" ")
+    keys.split_whitespace().filter(|k| !k.contains("KP_") && !k.ends_with("equal")).collect::<Vec<_>>().join(" ")
 }
 
 /// A name for a button, with the keys that do the same

@@ -106,7 +106,9 @@ has a lane for the picture and one with a waveform for each audio track:
 - Tracks, and single parts of them, can be louder or quieter. Tracks can also be left out,
   put in another order, renamed, or mixed into one.
 - Crop to a shape such as 9:16, or freely.
-- Ctrl and the mouse wheel zoom, and Ctrl+Z takes back every step.
+- Ctrl and the mouse wheel zoom the timeline, and Ctrl+Z takes back every step.
+- The mouse wheel, pinching or a double click zoom the preview, and dragging moves it. That
+  is only for looking and changes nothing about the clip.
 
 The preview leaves out what is cut and plays what will be heard.
 

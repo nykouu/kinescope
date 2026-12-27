@@ -6,6 +6,7 @@ use crate::gallery_page::clock;
 use crate::shortcuts;
 use crate::timeline::{self, Happened, Place, Timeline};
 use crate::tracks::{Edit as Asked, Item, Tracks};
+use crate::view::View;
 use crate::widgets::{group, row, Choice};
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
@@ -37,6 +38,7 @@ struct State {
     info: Info,
     media: gtk::MediaFile,
     picture: gtk::Picture,
+    view: View,
     /// This computer can't play the format, so single pictures are shown.
     still: Cell<bool>,
     fetching: Cell<bool>,
@@ -163,7 +165,9 @@ fn tenths(t: f64) -> String {
 impl Editor {
     fn build(window: adw::Window, toasts: adw::ToastOverlay, (path, folder): (PathBuf, PathBuf), info: Info, saved: Box<dyn Fn()>) -> gtk::Widget {
         let edit = Rc::new(RefCell::new(Edit::new(&info)));
+        let picture = gtk::Picture::builder().vexpand(true).hexpand(true).css_classes(["k-video"]).build();
         let e = Editor(Rc::new(State {
+            view: View::new(&picture, (f64::from(info.width & !1), f64::from(info.height & !1))),
             edit: edit.clone(),
             undo: RefCell::default(),
             redo: RefCell::default(),
@@ -172,7 +176,7 @@ impl Editor {
             watchers: RefCell::default(),
             timeline: RefCell::default(),
             media: gtk::MediaFile::for_filename(&path),
-            picture: gtk::Picture::builder().vexpand(true).hexpand(true).css_classes(["k-video"]).build(),
+            picture,
             still: Cell::default(),
             fetching: Cell::default(),
             next: Cell::default(),
@@ -215,9 +219,17 @@ impl Editor {
         e.keys();
 
         let (crop_group, frame) = e.cropping();
-        let video = gtk::Overlay::builder().child(&e.picture).build();
-        video.add_overlay(&frame);
-        let video = gtk::Frame::builder().child(&video).css_classes(["k-frame"]).overflow(gtk::Overflow::Hidden).build();
+        e.view.add(&frame);
+        e.view.finish();
+        let (me, closer) = (Rc::downgrade(&e.0), Cell::new(false));
+        e.view.watch(move || {
+            frame.queue_draw();
+            // Single pictures are only as large as needed.
+            if let Some(me) = me.upgrade().map(Editor).filter(|me| closer.replace(!me.view.is_whole()) == me.view.is_whole() && me.still.get()) {
+                me.go(me.position.get());
+            }
+        });
+        let video = gtk::Frame::builder().child(&e.view.widget).css_classes(["k-frame"]).overflow(gtk::Overflow::Hidden).build();
 
         let right = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(18).build();
         right.append(&e.selected_part());
@@ -315,6 +327,7 @@ impl Editor {
         self.watch(move || {
             // The keys may have been changed since.
             named.iter().for_each(|(b, name, id)| b.set_tooltip_text(Some(&shortcuts::hint(name, id))));
+            me.view.button().set_tooltip_text(Some(&shortcuts::hint("Show the Whole Picture", "picture-whole")));
             undo.set_sensitive(!me.undo.borrow().is_empty());
             redo.set_sensitive(!me.redo.borrow().is_empty());
             let level = me.selected_level();
@@ -734,7 +747,8 @@ impl Editor {
         glib::spawn_future_local(async move {
             while let Some(t) = me.next.take() {
                 let (path, hdr) = (me.path.clone(), me.info.hdr);
-                let data = gio::spawn_blocking(move || clips::frame(&path, t, 720, hdr)).await;
+                let height = if me.view.is_whole() { 720 } else { me.info.height.clamp(720, 2160) & !1 };
+                let data = gio::spawn_blocking(move || clips::frame(&path, t, height, hdr)).await;
                 if let Some(texture) = data.ok().and_then(Result::ok).and_then(|d| gdk::Texture::from_bytes(&glib::Bytes::from_owned(d)).ok()) {
                     me.picture.set_paintable(Some(&texture));
                 }
@@ -766,6 +780,9 @@ impl Editor {
                 "redo" => me.step(false),
                 "zoom-in" => me.zoom(1.0 / 1.5),
                 "zoom-out" => me.zoom(1.5),
+                "picture-in" => me.view.zoom(1.25),
+                "picture-out" => me.view.zoom(1.0 / 1.25),
+                "picture-whole" => me.view.show_all(),
                 "export" if !me.saving.get() => me.export(),
                 _ => {}
             }
@@ -892,7 +909,7 @@ impl Editor {
         group.add(&shapes);
         let shape: Rc<Cell<Option<(u32, u32)>>> = Rc::default();
         let me = Rc::downgrade(&self.0);
-        let area = crop::overlay(&self.info, self.edit.clone(), shape.clone(), move |after| {
+        let area = crop::overlay(&self.info, self.edit.clone(), self.view.placed(), shape.clone(), move |after| {
             let Some(me) = me.upgrade().map(Editor) else { return };
             if after {
                 me.changed();
@@ -920,6 +937,8 @@ impl Editor {
                 })),
             };
             me.change(|e| e.crop = new);
+            // Or the frame may be somewhere outside.
+            me.view.show_all();
         });
         let (me, a) = (self.clone(), area.clone());
         self.watch(move || {

@@ -16,29 +16,31 @@ const NEAR: f64 = 14.0;
 /// Which sides move: -1 the left or upper one, 1 the other, 0 none. Both 0: all of it
 type Hold = (i32, i32);
 
+/// `placed`: the corner of the picture inside the widget, and how large a pixel is.
 /// `shape`: the proportions it keeps, if any. `changed` gets false before the first change and true after each one.
-pub fn overlay(info: &Info, edit: Rc<RefCell<Edit>>, shape: Rc<Cell<Option<(u32, u32)>>>, changed: impl Fn(bool) + 'static) -> gtk::DrawingArea {
+pub fn overlay(
+    info: &Info,
+    edit: Rc<RefCell<Edit>>,
+    placed: impl Fn() -> (f64, f64, f64) + Clone + 'static,
+    shape: Rc<Cell<Option<(u32, u32)>>>,
+    changed: impl Fn(bool) + 'static,
+) -> gtk::DrawingArea {
     let (width, height) = (f64::from(info.width & !1), f64::from(info.height & !1));
     let area = gtk::DrawingArea::builder().visible(false).build();
     area.update_property(&[gtk::accessible::Property::Label("Crop")]);
-    // Where the picture is inside the widget: its corner, and how large a pixel is
-    let fit = move |w: f64, h: f64| {
-        let scale = (w / width).min(h / height);
-        ((w - width * scale) / 2.0, (h - height * scale) / 2.0, scale)
-    };
-    let e = edit.clone();
-    area.set_draw_func(move |_, cr, w, h| {
+    let (e, at) = (edit.clone(), placed.clone());
+    area.set_draw_func(move |_, cr, _, _| {
         let Some(c) = e.borrow().crop else { return };
-        let (left, top, scale) = fit(w.into(), h.into());
+        let (left, top, scale) = at();
         let (x, y) = (left + f64::from(c.x) * scale, top + f64::from(c.y) * scale);
         draw(cr, (left, top, width * scale, height * scale), (x, y, f64::from(c.width) * scale, f64::from(c.height) * scale));
     });
 
     let hold = {
-        let (e, a) = (edit.clone(), area.clone());
+        let (e, at) = (edit.clone(), placed.clone());
         move |x: f64, y: f64| -> Option<Hold> {
             let c = e.borrow().crop?;
-            let (left, top, scale) = fit(a.width().into(), a.height().into());
+            let (left, top, scale) = at();
             let (x, y) = ((x - left) / scale - f64::from(c.x), (y - top) / scale - f64::from(c.y));
             let (w, h, near) = (f64::from(c.width), f64::from(c.height), NEAR / scale);
             if x < -near || y < -near || x > w + near || y > h + near {
@@ -64,7 +66,11 @@ pub fn overlay(info: &Info, edit: Rc<RefCell<Edit>>, shape: Rc<Cell<Option<(u32,
     let drag = gtk::GestureDrag::new();
     let held: Rc<Cell<Option<(Hold, Crop, bool)>>> = Rc::default();
     let (d, e) = (held.clone(), edit.clone());
-    drag.connect_drag_begin(move |_, x, y| d.set(hold(x, y).zip(e.borrow().crop).map(|(h, c)| (h, c, false))));
+    drag.connect_drag_begin(move |g, x, y| {
+        d.set(hold(x, y).zip(e.borrow().crop).map(|(h, c)| (h, c, false)));
+        // Next to the frame, the picture underneath is what moves.
+        g.set_state(if d.get().is_some() { gtk::EventSequenceState::Claimed } else { gtk::EventSequenceState::Denied });
+    });
     let a = area.clone();
     drag.connect_drag_update(move |_, dx, dy| {
         let Some((hold, was, moved)) = held.get() else { return };
@@ -72,7 +78,7 @@ pub fn overlay(info: &Info, edit: Rc<RefCell<Edit>>, shape: Rc<Cell<Option<(u32,
             changed(false);
             held.set(Some((hold, was, true)));
         }
-        let (_, _, scale) = fit(a.width().into(), a.height().into());
+        let (_, _, scale) = placed();
         edit.borrow_mut().crop = Some(moved_crop(was, hold, (dx / scale, dy / scale), (width, height), shape.get()));
         a.queue_draw();
         changed(true);
