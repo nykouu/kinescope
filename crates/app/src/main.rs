@@ -3,6 +3,7 @@
 mod app;
 mod audio_page;
 mod client;
+mod crop;
 mod editor;
 mod folders;
 mod format_page;
@@ -14,6 +15,7 @@ mod replay_page;
 mod settings_page;
 mod shortcuts;
 mod stream_page;
+mod timeline;
 mod tracks;
 mod widgets;
 

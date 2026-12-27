@@ -220,9 +220,11 @@ pub fn rename(clip: &Clip, title: &str) -> io::Result<PathBuf> {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Info {
     pub seconds: f64,
-    start: f64,
+    pub(crate) start: f64,
+    /// Of the file, in bytes
+    pub size: u64,
     pub video: String,
-    ten_bit: bool,
+    pub(crate) ten_bit: bool,
     pub hdr: bool,
     pub width: u32,
     pub height: u32,
@@ -235,10 +237,10 @@ pub struct Sound {
     /// Empty: it has none
     pub name: String,
     pub codec: String,
-    bits: u32,
+    pub(crate) bits: u32,
 }
 
-fn run(program: &str, args: &[OsString]) -> Result<Vec<u8>, String> {
+pub(crate) fn run(program: &str, args: &[OsString]) -> Result<Vec<u8>, String> {
     let out = Command::new(program).args(args).env("SVT_LOG", "1").stdin(Stdio::null()).output();
     let out = out.map_err(|e| if e.kind() == io::ErrorKind::NotFound { format!("{program} is missing. It comes with FFmpeg") } else { e.to_string() })?;
     if !out.status.success() {
@@ -250,12 +252,12 @@ fn run(program: &str, args: &[OsString]) -> Result<Vec<u8>, String> {
     Ok(out.stdout)
 }
 
-fn strings(args: &[&str]) -> Vec<OsString> {
+pub(crate) fn strings(args: &[&str]) -> Vec<OsString> {
     args.iter().map(|a| a.into()).collect()
 }
 
 /// FFmpeg takes some names for addresses or options, but never this.
-fn file(path: &Path) -> OsString {
+pub(crate) fn file(path: &Path) -> OsString {
     let mut s = OsString::from("file:");
     s.push(path);
     s
@@ -284,6 +286,7 @@ fn parse_info(json: &[u8]) -> Option<Info> {
     Some(Info {
         seconds: number(&v["format"]["duration"]).filter(|s| *s > 0.0)?,
         start: number(&v["format"]["start_time"]).unwrap_or_default(),
+        size: number(&v["format"]["size"]).unwrap_or_default() as u64,
         video: video["codec_name"].as_str()?.into(),
         ten_bit: video["pix_fmt"].as_str().is_some_and(|p| p.contains("10")),
         hdr: video["color_transfer"] == "smpte2084",
@@ -295,7 +298,7 @@ fn parse_info(json: &[u8]) -> Option<Info> {
 }
 
 /// Makes ordinary colors of HDR, which would look pale otherwise. Not every FFmpeg has the filters for it.
-const TONES: &str = "zscale=t=linear:npl=200,format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p";
+pub(crate) const TONES: &str = "zscale=t=linear:npl=200,format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p";
 
 /// A picture of a moment, as JPEG.
 pub fn frame(path: &Path, at: f64, height: u32, hdr: bool) -> Result<Vec<u8>, String> {
@@ -364,191 +367,6 @@ pub fn tidy(clips: &[Clip]) {
             let _ = fs::remove_file(f);
         }
     }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Cut {
-    pub start: f64,
-    pub end: f64,
-    /// Exactly there, which means encoding the picture again. Otherwise it starts at the key frame before.
-    pub exact: bool,
-    /// Which audio tracks, in their new order, with their names
-    pub tracks: Vec<(usize, String)>,
-    /// All of them in one
-    pub mix: bool,
-    /// The most bytes the file may have. The picture gets as good as that allows, and the audio becomes one track.
-    pub limit: Option<u64>,
-}
-
-/// The last moment before `at` where a cut without encoding can start. Usually up to two seconds earlier.
-pub fn key_frame(path: &Path, info: &Info, at: f64) -> Result<f64, String> {
-    if at <= 0.0 {
-        return Ok(0.0);
-    }
-    // Rarely, they are far apart.
-    for back in [5.0, 30.0, f64::MAX] {
-        let from = (at - back).max(0.0);
-        let range = format!("{:.3}%{:.3}", from + info.start, at + info.start + 0.2);
-        let mut args =
-            strings(&["-v", "error", "-select_streams", "v:0", "-read_intervals", &range, "-show_entries", "packet=pts_time,flags", "-of", "csv=p=0"]);
-        args.push(file(path));
-        let out = String::from_utf8_lossy(&run("ffprobe", &args)?).into_owned();
-        let keys = out.lines().filter_map(|l| l.split_once(',')).filter(|(_, flags)| flags.starts_with('K')).filter_map(|(t, _)| t.parse::<f64>().ok());
-        if let Some(best) = keys.map(|t| t - info.start).filter(|t| *t <= at + 0.001).reduce(f64::max) {
-            return Ok(best.max(0.0));
-        }
-        if from == 0.0 {
-            break;
-        }
-    }
-    Ok(0.0)
-}
-
-/// How to encode the picture again, the best way first. Each has to be tried, as only that shows whether the graphics card can.
-fn encoders(video: &str) -> &'static [&'static [&'static str]] {
-    match video {
-        "h264" => &[&["h264_nvenc", "-preset", "p6", "-rc", "vbr", "-cq", "18", "-b:v", "0"], &["libx264", "-preset", "fast", "-crf", "17"]],
-        "hevc" => &[
-            &["hevc_nvenc", "-preset", "p6", "-rc", "vbr", "-cq", "20", "-b:v", "0"],
-            &["libx265", "-preset", "fast", "-crf", "18", "-x265-params", "log-level=error"],
-        ],
-        "av1" => &[&["av1_nvenc", "-preset", "p6", "-rc", "vbr", "-cq", "24", "-b:v", "0"], &["libsvtav1", "-preset", "7", "-crf", "22"]],
-        _ => &[&["libvpx-vp9", "-crf", "22", "-b:v", "0", "-row-mt", "1", "-cpu-used", "4"]],
-    }
-}
-
-/// What fits into a file of limited size
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Fit {
-    pub height: u32,
-    pub fps: f64,
-    /// For the picture, per second
-    pub kbit: u32,
-}
-
-impl Cut {
-    /// The ways to do it, as FFmpeg's arguments. If one fails, the next may work.
-    pub fn ways(&self, from: &Path, info: &Info, to: &Path) -> Vec<Vec<OsString>> {
-        if !self.exact && self.limit.is_none() {
-            return vec![self.arguments(from, info, to, &["copy"])];
-        }
-        encoders(&info.video).iter().map(|e| self.arguments(from, info, to, e)).collect()
-    }
-
-    /// How good the picture can be within the limit. `room`: a little less than 1 when the last try came out too large.
-    pub fn fit(&self, info: &Info, room: f64) -> Result<Fit, String> {
-        let limit = self.limit.ok_or("no limit")? as f64;
-        let audio = if self.tracks.is_empty() { 0.0 } else { 128.0 };
-        // The container itself needs some space too.
-        let video = limit * 8.0 / 1000.0 * 0.96 * room / (self.end - self.start) - audio;
-        if video < 200.0 {
-            return Err("This part is too long for that size. Choose a shorter part or a larger size".into());
-        }
-        let ratio = f64::from(info.width) / f64::from(info.height);
-        // Enough bits for each pixel, or a smaller picture looks better.
-        let suits = |h: f64, fps: f64| video * 1000.0 / (h * h * ratio * fps) >= 0.04;
-        let heights = [info.height, 1440, 1080, 900, 720, 540, 480, 360].into_iter().filter(|h| *h <= info.height);
-        let fps = info.fps.min(60.0);
-        let found = heights.clone().find(|h| *h >= 720.min(info.height) && suits((*h).into(), fps)).map(|h| (h, fps));
-        let found = found.or_else(|| heights.clone().find(|h| suits((*h).into(), fps.min(30.0))).map(|h| (h, fps.min(30.0))));
-        let (height, fps) = found.unwrap_or((360.min(info.height), fps.min(30.0)));
-        Ok(Fit { height, fps, kbit: video as u32 })
-    }
-
-    /// The ways to stay within the limit.
-    pub fn small_ways(&self, from: &Path, info: &Info, to: &Path, fit: &Fit) -> Vec<Vec<OsString>> {
-        let rate = |f: f64| format!("{}k", (f64::from(fit.kbit) * f) as u32);
-        let (rate, most, buffer) = (rate(1.0), rate(1.4), rate(2.0));
-        let filter = format!("scale=-2:{},fps={}", fit.height, fit.fps);
-        let encoders: [&[&str]; 2] = [&["h264_nvenc", "-preset", "p6", "-rc", "vbr"], &["libx264", "-preset", "medium"]];
-        let one = |e: &[&str], filter: &str| {
-            let all = [e, &["-b:v", &rate, "-maxrate", &most, "-bufsize", &buffer, "-vf", filter, "-pix_fmt", "yuv420p"]].concat();
-            self.arguments(from, info, to, &all)
-        };
-        let mut ways: Vec<_> = encoders.iter().map(|e| one(e, &filter)).collect();
-        if info.hdr {
-            ways.splice(0..0, encoders.iter().map(|e| one(e, &format!("{filter},{TONES}"))));
-        }
-        ways
-    }
-
-    fn arguments(&self, from: &Path, info: &Info, to: &Path, video: &[&str]) -> Vec<OsString> {
-        let mut a = strings(&["-v", "error", "-nostdin", "-y", "-progress", "pipe:1", "-ss", &format!("{:.6}", self.start), "-i"]);
-        a.push(file(from));
-        let mut add = |args: &[&str]| a.extend(strings(args));
-        add(&["-t", &format!("{:.6}", self.end - self.start), "-map", "0:v:0"]);
-        let small = self.limit.is_some();
-        let mixed = (self.mix || small) && self.tracks.len() > 1;
-        if mixed {
-            let all: String = self.tracks.iter().map(|(i, _)| format!("[0:a:{i}]")).collect();
-            add(&[
-                "-filter_complex",
-                &format!("{all}amix=inputs={}:normalize=0:dropout_transition=0,alimiter=limit=0.97:level=0[mix]", self.tracks.len()),
-                "-map",
-                "[mix]",
-            ]);
-            let sound = self.tracks.first().and_then(|(i, _)| info.audio.get(*i));
-            add(&sound.filter(|_| !small).map_or(vec!["-c:a", "aac", "-b:a", "128k"], |s| match (s.codec.as_str(), s.bits) {
-                ("opus", _) => vec!["-c:a", "libopus", "-b:a", "192k"],
-                ("mp3", _) => vec!["-c:a", "libmp3lame", "-b:a", "256k"],
-                ("ac3", _) => vec!["-c:a", "ac3", "-b:a", "384k"],
-                ("flac", _) => vec!["-c:a", "flac"],
-                ("pcm_s16le", _) => vec!["-c:a", "pcm_s16le"],
-                // FFmpeg 6 says 32 bits in MP4 files without the second one, and then there is only noise.
-                ("pcm_s24le", _) => vec!["-c:a", "pcm_s24le", "-bits_per_raw_sample:a", "24"],
-                _ => vec!["-c:a", "aac", "-b:a", "256k"],
-            }));
-        } else {
-            self.tracks.iter().for_each(|(i, _)| add(&["-map", &format!("0:a:{i}")]));
-            if small {
-                add(&["-c:a", "aac", "-b:a", "128k"]);
-            } else {
-                // Without the second one, the sound would start at the key frame before, even when the picture doesn't.
-                add(&["-c:a", "copy", "-copypriorss:a", "0"]);
-            }
-        }
-        add(&["-c:v"]);
-        add(video);
-        if video != ["copy"] && info.ten_bit && !small {
-            add(&["-pix_fmt", if video[0].ends_with("nvenc") { "p010le" } else { "yuv420p10le" }]);
-        }
-        if video != ["copy"] && info.hdr && !small {
-            add(&["-color_primaries", "bt2020", "-color_trc", "smpte2084", "-colorspace", "bt2020nc"]);
-        }
-        // Otherwise some players don't take the file.
-        if info.video == "hevc" && !small && !to.extension().is_some_and(|e| e == "mkv" || e == "ts") {
-            add(&["-tag:v", "hvc1"]);
-        }
-        let mix = self.tracks.iter().map(|(_, n)| n.as_str()).filter(|n| !n.is_empty()).collect::<Vec<_>>().join(" + ");
-        let names: Vec<&str> = if mixed { vec![&mix] } else { self.tracks.iter().map(|(_, n)| n.as_str()).collect() };
-        for (i, name) in names.iter().enumerate() {
-            // Which of the two is shown depends on the program.
-            for key in ["title", "handler_name"] {
-                add(&[&format!("-metadata:s:a:{i}"), &format!("{key}={name}")]);
-            }
-            add(&[&format!("-disposition:a:{i}"), if i == 0 { "default" } else { "0" }]);
-        }
-        add(&["-avoid_negative_ts", "make_zero"]);
-        if to.extension().is_some_and(|e| e == "mp4" || e == "mov") {
-            add(&["-movflags", "+faststart"]);
-        }
-        a.push(file(to));
-        a
-    }
-}
-
-/// Mixes audio tracks into a file of their own, to listen to them before cutting. As FFmpeg's arguments
-pub fn listen(from: &Path, tracks: &[usize], to: &Path) -> Vec<OsString> {
-    let mut a = strings(&["-v", "error", "-nostdin", "-y", "-i"]);
-    a.push(file(from));
-    let all: String = tracks.iter().map(|i| format!("[0:a:{i}]")).collect();
-    // Filled up at the beginning, so that it starts together with the picture
-    let filter =
-        format!("{all}amix=inputs={}:normalize=0:dropout_transition=0,alimiter=limit=0.97:level=0,aresample=48000:async=1:first_pts=0[mix]", tracks.len());
-    a.extend(strings(&["-filter_complex", &filter, "-map", "[mix]", "-ac", "2", "-c:a", "flac", "-sample_fmt", "s16", "-compression_level", "0"]));
-    a.extend(strings(&["-f", "matroska"]));
-    a.push(file(to));
-    a
 }
 
 /// The folder for what is cut out of this clip, with the same game.
@@ -635,19 +453,6 @@ mod tests {
         assert!(is_our_screenshot("Screenshot 2026-12-26 13-00-00") && is_our_screenshot("Screenshot 2026-12-26 13-00-00 (2)"));
         assert!(!is_our_screenshot("Screenshot From 2026-12-26 13-00-00") && !is_our_screenshot("Screenshot 20261226 130000"));
         assert!(trimmed_name("A trimmed") && trimmed_name("A trimmed (2)") && !trimmed_name("A trimmed one"));
-    }
-
-    #[test]
-    fn fitting_a_size() {
-        let info = Info { seconds: 600.0, start: 0.0, video: "h264".into(), ten_bit: false, hdr: false, width: 2560, height: 1440, fps: 60.0, audio: vec![] };
-        let cut =
-            |seconds: f64, mb: u64| Cut { start: 0.0, end: seconds, exact: true, tracks: vec![(0, String::new())], mix: false, limit: Some(mb * 1_000_000) };
-        let fit = |s, mb| cut(s, mb).fit(&info, 1.0);
-        assert_eq!(fit(5.0, 50).unwrap().height, 1440);
-        let f = fit(30.0, 20).unwrap();
-        assert!((720..=1080).contains(&f.height) && f.fps == 60.0 && f.kbit < 5333, "{f:?}");
-        assert!(fit(60.0, 10).unwrap().fps == 30.0);
-        assert!(fit(600.0, 10).is_err());
     }
 
     #[test]

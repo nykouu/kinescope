@@ -79,12 +79,23 @@ Kinescope knows games started by Steam, Lutris and Heroic. For others, choose th
 in the clip's menu, or move the file to a folder with the game's name: the folders are
 all there is, without a database. It can be switched off under Folders.
 
-The trim editor saves the chosen part as a new clip and never changes the original.
+The editor saves the result as a new clip and never changes the original. Its timeline
+has a lane for the picture and one with a waveform for each audio track:
+
+- Drag the ends to trim. Split a lane with S, and take the selected part out with Delete,
+  or bring it back. A part of the picture is cut out of everything, a part of a track only
+  becomes silent.
+- Tracks, and single parts of them, can be louder or quieter. Tracks can also be left out,
+  put in another order, renamed, or mixed into one.
+- Crop to a shape such as 9:16, or freely.
+- Ctrl and the mouse wheel zoom, and Ctrl+Z takes back every step.
+
+The preview leaves out what is cut and plays what will be heard.
+
 *Fast* copies the picture as it is, so it can only start at a key frame, usually up to two
-seconds earlier. *Exact* encodes it again, on an NVIDIA card if there is one. Audio tracks
-can be left out, put in another order, renamed, or mixed into one, and the preview plays
-those that are on. For chats and sites
-with a limit, a clip can also be made to stay below 10, 20, 50 or 100 MB.
+seconds earlier. *Exact* encodes it again, on an NVIDIA card if there is one, and so do
+several parts and cropping. For chats and sites with a limit there are sizes to choose, among
+them those of Discord with and without Nitro. A clip that fits already is not encoded again.
 
 ## Streaming
 

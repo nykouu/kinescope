@@ -4,6 +4,7 @@
 pub mod autostart;
 pub mod clips;
 pub mod control;
+pub mod cut;
 pub mod engine;
 pub mod format;
 pub mod games;
