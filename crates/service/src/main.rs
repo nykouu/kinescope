@@ -8,6 +8,7 @@ mod play;
 mod screenshot;
 mod shortcuts;
 mod sleep;
+mod sound;
 mod tray;
 
 use bus::ServiceSignals;

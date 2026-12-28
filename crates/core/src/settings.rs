@@ -190,6 +190,8 @@ pub struct Settings {
     /// Other keys in the windows, by what they do. Several are separated by spaces, and none at all is possible too.
     pub keys: BTreeMap<String, String>,
     pub notifications: bool,
+    /// Short sounds when a recording starts or stops, and when a replay is saved
+    pub sounds: bool,
     /// An icon in the desktop's tray, with a red dot while something is captured
     pub tray: bool,
     /// Puts clips in a folder for the game that was running.
@@ -226,6 +228,7 @@ impl Default for Settings {
             shortcuts: false,
             keys: BTreeMap::new(),
             notifications: true,
+            sounds: true,
             tray: false,
             game_folders: true,
             names: None,

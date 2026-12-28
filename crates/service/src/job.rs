@@ -1,7 +1,8 @@
 //! Keeps one engine running: starts it, stops it, and gets it going again after sleep or a crash.
 
+use crate::sound::Sound;
 use kinescope_core::engine::{self, Adjust, Role};
-use kinescope_core::settings::{runtime_dir, Settings};
+use kinescope_core::settings::{runtime_dir, Settings, Source};
 use kinescope_core::{camera, clips, control, games, names, stream};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -110,6 +111,7 @@ impl Job {
             wanted: false,
             asleep: false,
             paused: false,
+            start_sound: false,
             attempt: 0,
             retry_at: None,
             waiting: Vec::new(),
@@ -164,6 +166,8 @@ struct Worker {
     wanted: bool,
     asleep: bool,
     paused: bool,
+    /// Has to be heard once it has started
+    start_sound: bool,
     attempt: usize,
     retry_at: Option<tokio::time::Instant>,
     /// Who to tell once it has started.
@@ -230,6 +234,7 @@ impl Worker {
                     if self.asleep {
                         self.show(State::Waiting);
                     } else {
+                        self.sound_before_start().await;
                         self.launch();
                     }
                 }
@@ -242,13 +247,20 @@ impl Worker {
                 let result = self.finish().await;
                 self.set_clock(Duration::ZERO, false);
                 self.show(State::Off);
+                if result.as_ref().is_ok_and(|path| !path.is_empty()) {
+                    self.sound(Sound::Stop);
+                }
                 let _ = reply.send(result);
             }
             Order::Pause(pause, reply) => {
                 let _ = reply.send(self.pause(pause).await);
             }
             Order::Save(seconds, reply) => {
-                let _ = reply.send(self.save(seconds).await);
+                let result = self.save(seconds).await;
+                if result.is_ok() {
+                    self.sound(Sound::Saved);
+                }
+                let _ = reply.send(result);
             }
             Order::Tell(why) => self.problem(why),
             Order::Reconsider => self.fit_as_chosen(),
@@ -337,6 +349,27 @@ impl Worker {
                     self.show(State::Off);
                 }
             }
+        }
+    }
+
+    /// The start of a recording is heard before it begins, or it would be in it. Unless the desktop has yet to ask for the
+    /// screen: then nobody knows when it begins, or whether it does.
+    async fn sound_before_start(&mut self) {
+        if self.role != Role::Recording || !self.settings.lock().unwrap().sounds {
+            return;
+        }
+        let asks = matches!(self.settings.lock().unwrap().source, Source::Ask) && !self.role.token().exists();
+        if asks {
+            self.start_sound = true;
+        } else {
+            self.show(State::Starting);
+            Sound::Start.play().await;
+        }
+    }
+
+    fn sound(&self, sound: Sound) {
+        if self.settings.lock().unwrap().sounds {
+            tokio::spawn(sound.play());
         }
     }
 
@@ -454,6 +487,9 @@ impl Worker {
         let Some(r) = self.running.as_mut() else { return };
         r.since = Some(Instant::now());
         let output = r.output.display().to_string();
+        if std::mem::take(&mut self.start_sound) {
+            self.sound(Sound::Start);
+        }
         // It was paused when the computer went to sleep, so it stays paused.
         if self.paused {
             let _ = self.call("set-paused", json!(true), Duration::from_secs(5)).await;
@@ -665,6 +701,7 @@ impl Worker {
     }
 
     fn refuse_waiting(&mut self, why: &str) {
+        self.start_sound = false;
         for w in self.waiting.drain(..) {
             let _ = w.send(Err(why.into()));
         }

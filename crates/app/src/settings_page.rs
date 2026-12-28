@@ -85,6 +85,7 @@ fn general(app: &App) -> gtk::Widget {
     background.add(&login);
     background.add(&switch(app, "Tray Icon", "With a red dot while recording, streaming or keeping a replay", |s| s.tray, |s, on| s.tray = on));
     background.add(&switch(app, "Notifications", "When a clip is saved or something goes wrong", |s| s.notifications, |s, on| s.notifications = on));
+    background.add(&switch(app, "Sounds", "When a recording starts or stops, and when a replay is saved", |s| s.sounds, |s, on| s.sounds = on));
     page(&[background.upcast_ref(), backup(app).upcast_ref()]).upcast()
 }
 

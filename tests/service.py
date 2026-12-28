@@ -15,6 +15,8 @@ env = {k: v for k, v in os.environ.items() if not k.startswith(("XDG_", "DBUS_",
 env |= {"HOME": str(root / "home"), "XDG_RUNTIME_DIR": str(root / "run"), "FAKE_DIR": str(fake), "KINESCOPE_ENGINE": str(root / "gpu-screen-recorder")}
 # A camera that shows a test picture
 env["KINESCOPE_CAMERA_INPUT"] = "-re -f lavfi -i testsrc2=size=320x180:rate=30"
+# Writes down the sounds instead of playing them
+env["KINESCOPE_SOUNDS"] = str(root / "sounds")
 env["PATH"] = f"{root / 'bin'}:{env['PATH']}"
 # With the real name, by which engines are recognized
 shutil.copy(here / "fake-engine.py", root / "gpu-screen-recorder")
@@ -475,6 +477,42 @@ def notifications():
     cli("record", "start"), cli("record", "stop")
     time.sleep(0.3)
     assert happened().count("notify") == 2
+
+
+@test
+def sounds():
+    heard = lambda: (root / "sounds").read_text().split() if (root / "sounds").exists() else []
+    token = root / "home/.local/state/kinescope/screen-recording"
+    [f.unlink(missing_ok=True) for f in (root / "sounds", token)]
+    desktop()
+    # The desktop asks for the screen first: only then does it begin.
+    cli("record", "start")
+    wait(lambda: heard() == ["Start"], "it began")
+    cli("record", "start"), cli("pause"), cli("pause")
+    assert heard() == ["Start"], "it was running already"
+    cli("record", "stop")
+    wait(lambda: heard() == ["Start", "Stop"], "it ended")
+    cli("record", "stop")
+    cli("replay", "on"), cli("save")
+    wait(lambda: heard() == ["Start", "Stop", "Saved"], "the replay is saved")
+    cli("replay", "off")
+    # Now the screen is known, so the sound comes before the engine and isn't in the recording.
+    assert str(token) in starts()[0]["args"]
+    token.write_text("known")
+    (root / "sounds").unlink()
+    before = len(starts())
+    cli("record", "start")
+    assert heard() == ["Start"] and len(starts()) == before + 1
+    # Sleep ends the engine, but not what was asked for.
+    login("Sleep"), login("Wake")
+    wait(lambda: state("Recording") == "on", "it goes on")
+    assert heard() == ["Start"]
+    cli("record", "stop")
+    wait(lambda: heard() == ["Start", "Stop"], "it ended")
+    change(sounds=False)
+    cli("record", "start"), cli("record", "stop"), cli("replay", "on"), cli("save"), cli("replay", "off")
+    time.sleep(0.2)
+    assert heard() == ["Start", "Stop"], "switched off"
 
 
 @test
