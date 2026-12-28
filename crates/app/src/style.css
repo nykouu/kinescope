@@ -25,3 +25,4 @@ flowboxchild { padding: 0; }
 .k-timeline { color: @accent_bg_color; }
 .k-old { padding: 12px 12px 12px 18px; }
 .k-check { margin: 6px; }
+.k-title { padding: 2px 9px; min-height: 28px; }

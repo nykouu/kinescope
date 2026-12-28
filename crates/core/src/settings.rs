@@ -2,6 +2,7 @@
 
 use crate::camera::Camera;
 use crate::engine::Role;
+use crate::export::{self, Export};
 use crate::format::Format;
 use crate::stream::Stream;
 use serde::{Deserialize, Serialize};
@@ -183,6 +184,8 @@ pub struct Settings {
     pub sleep: Sleep,
     pub stream: Stream,
     pub games: Vec<Game>,
+    /// Presets for new clips that somebody made, besides those that are always there
+    pub exports: Vec<Export>,
     pub picture: Picture,
     pub overlay: Overlay,
     /// Shortcuts that work in every app. Off until asked for, as the desktop may show a question about it.
@@ -223,6 +226,7 @@ impl Default for Settings {
             sleep: Sleep::default(),
             stream: Stream::default(),
             games: Vec::new(),
+            exports: Vec::new(),
             picture: Picture::default(),
             overlay: Overlay::default(),
             shortcuts: false,
@@ -296,6 +300,14 @@ impl Settings {
         self.stream.fps = self.stream.fps.clamp(1, 120);
         self.stream.bitrate = self.stream.bitrate.clamp(500, 60000);
         self.tracks.iter_mut().for_each(|t| t.volume = t.volume.min(200));
+        let mut seen: Vec<String> = export::presets().into_iter().map(|p| p.name).collect();
+        self.exports = std::mem::take(&mut self.exports).into_iter().map(Export::checked).filter(|e| !e.name.is_empty()).collect();
+        self.exports.retain(|e| {
+            !seen.contains(&e.name) && {
+                seen.push(e.name.clone());
+                true
+            }
+        });
         for g in &mut self.games {
             g.seconds = g.seconds.map(|s| s.clamp(2, 86400));
             g.fps = g.fps.map(|f| f.clamp(1, 500));

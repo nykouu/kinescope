@@ -7,6 +7,7 @@ pub mod clips;
 pub mod control;
 pub mod cut;
 pub mod engine;
+pub mod export;
 pub mod format;
 pub mod games;
 pub mod names;

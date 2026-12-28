@@ -64,7 +64,7 @@ pub struct State {
     bar: gtk::Scrollbar,
     /// How many seconds are visible
     span: Cell<f64>,
-    path: PathBuf,
+    path: RefCell<PathBuf>,
     info: Info,
     pub edit: Rc<RefCell<Edit>>,
     pub position: Cell<f64>,
@@ -109,7 +109,7 @@ impl Timeline {
             scroll,
             bar,
             span: Cell::new(info.seconds),
-            path,
+            path: RefCell::new(path),
             info,
             edit,
             position: Cell::default(),
@@ -158,6 +158,11 @@ impl Timeline {
     pub fn redraw(&self) {
         self.area.queue_draw();
         self.line.queue_draw();
+    }
+
+    /// The clip has another name now.
+    pub fn moved(&self, path: PathBuf) {
+        self.path.replace(path);
     }
 
     pub fn show_position(&self, t: f64) {
@@ -331,7 +336,7 @@ impl Timeline {
     fn fetch_waves(&self) {
         // Enough for a close look, but not more than somebody can see in a long recording
         let count = (self.info.seconds * 60.0).clamp(500.0, 200_000.0) as usize;
-        let (me, path, seconds) = (Rc::downgrade(&self.0), self.path.clone(), self.info.seconds);
+        let (me, path, seconds) = (Rc::downgrade(&self.0), self.path.borrow().clone(), self.info.seconds);
         let (tracks, alive) = (self.info.audio.len(), self.alive.clone());
         glib::spawn_future_local(async move {
             for track in 0..tracks {
@@ -367,7 +372,7 @@ impl Timeline {
             return;
         }
         let me = Rc::downgrade(&self.0);
-        let (path, hdr, last) = (self.path.clone(), self.info.hdr, self.info.seconds - 1.0 / self.info.fps);
+        let (path, hdr, last) = (self.path.borrow().clone(), self.info.hdr, self.info.seconds - 1.0 / self.info.fps);
         glib::spawn_future_local(async move {
             // Zooming asks for a lot of them in passing.
             glib::timeout_future(Duration::from_millis(120)).await;

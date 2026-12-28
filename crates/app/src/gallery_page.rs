@@ -459,7 +459,7 @@ impl Gallery {
                 "rename",
                 Rc::new(|me, c| {
                     let (me2, c2) = (me.clone(), c.clone());
-                    ask_name(&me.app.window, "Rename Clip", "Rename", &c.title(), move |name| me2.done(clips::rename(&c2, &name)));
+                    ask_name(&me.app.window, "Rename Clip", "Rename", &c.title(), move |name| me2.done(clips::rename(&c2.path, &name)));
                 }),
             );
             add(

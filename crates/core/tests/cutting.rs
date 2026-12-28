@@ -2,6 +2,7 @@
 
 use kinescope_core::clips::{self, Info};
 use kinescope_core::cut::{self, Crop, Cut, Edit, Voice};
+use kinescope_core::export::{self, Audio, Detail, Export, File, Video};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -36,16 +37,21 @@ fn voices(tracks: &[(usize, &str)]) -> Vec<Voice> {
 }
 
 fn cut(from: &Path, info: &Info, cut: &Cut) -> (PathBuf, Info) {
-    let (to, hidden) = clips::cut_names(from, from.parent().unwrap(), cut.limit.is_some());
-    let ways = cut.ways(from, info, &hidden, 1.0).unwrap();
-    let done = ways.iter().any(|args| {
-        let out = Command::new("ffmpeg").args(args).output().unwrap();
-        if !out.status.success() {
-            eprintln!("{}", String::from_utf8_lossy(&out.stderr));
-        }
-        out.status.success()
-    });
-    assert!(done, "{from:?} {cut:?}");
+    let (to, hidden) = clips::cut_names(from, from.parent().unwrap(), &cut.extension(info, from).unwrap());
+    let mut room = Some(1.0);
+    for _ in 0..4 {
+        let Some(r) = room else { break };
+        let done = cut.ways(from, info, &hidden, r).unwrap().iter().any(|args| {
+            let out = Command::new("ffmpeg").args(args).output().unwrap();
+            if !out.status.success() {
+                eprintln!("{}", String::from_utf8_lossy(&out.stderr));
+            }
+            out.status.success()
+        });
+        assert!(done, "{from:?} {cut:?}");
+        room = cut.less(r, std::fs::metadata(&hidden).unwrap().len());
+    }
+    assert_eq!(room, None, "too large: {from:?} {cut:?}");
     std::fs::rename(hidden, &to).unwrap();
     let info = clips::info(&to).unwrap();
     (to, info)
@@ -97,7 +103,8 @@ fn cuts() {
         let key = cut::key_frame(&from, &info, 5.0).unwrap();
         near(key, 4.0, 0.05);
         let tracks = voices(&[(2, "Voice: Zoë = 1"), (0, "Game")]);
-        let (path, fast) = cut(&from, &info, &Cut { parts: vec![(key, 8.0)], crop: None, exact: false, tracks: tracks.clone(), mix: false, limit: None });
+        let (path, fast) =
+            cut(&from, &info, &Cut { parts: vec![(key, 8.0)], crop: None, exact: false, tracks: tracks.clone(), mix: false, ..Default::default() });
         near(fast.seconds, 4.0, 0.2);
         assert_eq!(fast.video, info.video);
         assert_eq!(fast.audio.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["Voice: Zoë = 1", "Game"], "{name}");
@@ -105,29 +112,85 @@ fn cuts() {
         near(pitch(&path, 1), 300.0, 5.0);
         assert!(path.file_name().unwrap().to_str().unwrap().contains(" trimmed."));
 
-        let (_, exact) = cut(&from, &info, &Cut { parts: vec![(5.0, 8.0)], crop: None, exact: true, tracks: tracks.clone(), mix: false, limit: None });
+        let (_, exact) = cut(&from, &info, &Cut { parts: vec![(5.0, 8.0)], crop: None, exact: true, tracks: tracks.clone(), mix: false, ..Default::default() });
         near(exact.seconds, 3.0, 0.2);
         assert_eq!((exact.video.as_str(), exact.audio.len()), (info.video.as_str(), 2));
 
-        let (mixed_path, mixed) = cut(&from, &info, &Cut { parts: vec![(key, 8.0)], crop: None, exact: false, tracks, mix: true, limit: None });
+        let (mixed_path, mixed) = cut(&from, &info, &Cut { parts: vec![(key, 8.0)], crop: None, exact: false, tracks, mix: true, ..Default::default() });
         assert_eq!(mixed.audio.len(), 1);
         assert!(jumps(&mixed_path) < 0.05, "{name} is noise");
         assert_eq!((mixed.audio[0].codec.as_str(), mixed.audio[0].name.as_str()), (info.audio[0].codec.as_str(), "Voice: Zoë = 1 + Game"));
         near(mixed.seconds, 4.0, 0.2);
 
-        let small = Cut { parts: vec![(5.0, 8.0)], crop: None, exact: true, tracks: voices(&[(0, "A"), (1, "B")]), mix: false, limit: Some(250_000) };
+        let small = Cut {
+            parts: vec![(5.0, 8.0)],
+            crop: None,
+            exact: true,
+            tracks: voices(&[(0, "A"), (1, "B")]),
+            mix: false,
+            limit: Some(250_000),
+            export: Export { size: 1, ..Default::default() },
+        };
         let (path, small) = cut(&from, &info, &small);
         let size = std::fs::metadata(&path).unwrap().len();
-        assert!(size < 260_000, "{name}: {size}");
+        assert!(size <= 250_000, "{name}: {size}");
+        // The formats of the clip, except for those that would take all of the space
+        let sound = match info.audio[0].codec.as_str() {
+            c @ ("opus" | "ac3") => c,
+            _ => "aac",
+        };
+        let video = if info.video == "vp9" { "h264" } else { info.video.as_str() };
         assert_eq!(
             (small.video.as_str(), small.audio.len(), small.audio[0].codec.as_str(), path.extension().unwrap().to_str()),
-            ("h264", 1, "aac", Some("mp4"))
+            (video, 1, sound, Some("mp4")),
+            "{name}"
         );
         near(small.seconds, 3.0, 0.2);
 
-        let (_, silent) = cut(&from, &info, &Cut { parts: vec![(0.0, 3.0)], crop: None, exact: false, tracks: vec![], mix: false, limit: None });
+        let (_, silent) = cut(&from, &info, &Cut { parts: vec![(0.0, 3.0)], crop: None, exact: false, tracks: vec![], mix: false, ..Default::default() });
         assert!(silent.audio.is_empty());
     }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn other_formats() {
+    let dir = std::env::temp_dir().join(format!("kinescope-formats-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let Some(from) = sample(&dir, "a.mp4", "libx264", "aac") else { return eprintln!("FFmpeg is missing") };
+    let info = clips::info(&from).unwrap();
+    let mut edit = Edit::new(&info);
+    edit.end = 2.0;
+    let make = |e: &Export, exact| {
+        let (path, new) = cut(&from, &info, &edit.cut(exact, e));
+        near(new.seconds, 2.0, 0.2);
+        let codecs = (new.video.clone(), new.audio[0].codec.clone(), path.extension().unwrap().to_str().unwrap().to_owned());
+        (codecs, new)
+    };
+    let is = |a: &str, b: &str, c: &str| (a.to_owned(), b.to_owned(), c.to_owned());
+    let works = export::available();
+    eprintln!("This computer makes {works:?}");
+    assert!(!works.is_empty());
+
+    // Discord: AV1 if there is an encoder, or else the next one. Exact, as this one would fit already.
+    let discord = export::presets().into_iter().find(|p| p.size == 20).unwrap();
+    assert_eq!(make(&discord, true).0, is(works[0], "opus", "mp4"));
+    assert_eq!(make(&discord, false).0, is("h264", "opus", "mp4"), "small enough as it is");
+
+    for (video, codec) in [(Video::Av1, "av1"), (Video::Hevc, "hevc"), (Video::H264, "h264")].into_iter().filter(|(_, c)| works.contains(c)) {
+        for (size, detail) in [(0, Detail::High), (0, Detail::Small), (3, Detail::High)] {
+            let e = Export { video, size, detail, audio: Audio::Mp3, height: 120, fps: 15, file: File::Mkv, ..Default::default() };
+            let (codecs, new) = make(&e, false);
+            assert_eq!(codecs, is(codec, "mp3", "mkv"));
+            assert_eq!((new.width, new.height, new.fps.round()), (214, 120, 15.0));
+            assert_eq!(new.audio.len(), if size == 0 { 3 } else { 1 });
+        }
+    }
+    // Only the sound
+    for (audio, codec) in [(Audio::Opus, "opus"), (Audio::Ac3, "ac3"), (Audio::Flac, "flac"), (Audio::Pcm, "pcm_s24le")] {
+        assert_eq!(make(&Export { audio, ..Default::default() }, false).0, is("h264", codec, "mp4"));
+    }
+    assert_eq!(make(&Export { file: File::Mov, audio: Audio::Pcm, ..Default::default() }, false).0, is("h264", "pcm_s24le", "mov"));
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -155,9 +218,11 @@ fn listening_and_hdr() {
     let info = clips::info(&from).unwrap();
     assert!(info.hdr);
     assert!(clips::frame(&from, 1.0, 90, true).unwrap().starts_with(&[0xff, 0xd8]));
-    let whole = Cut { parts: vec![(1.0, 3.0)], crop: None, exact: true, tracks: vec![], mix: false, limit: None };
+    let whole = Cut { parts: vec![(1.0, 3.0)], crop: None, exact: true, tracks: vec![], mix: false, ..Default::default() };
     assert!(cut(&from, &info, &whole).1.hdr, "stays HDR");
     assert!(!cut(&from, &info, &Cut { limit: Some(10_000_000), ..whole.clone() }).1.hdr, "ordinary colors for sharing");
+    let as_h264 = Cut { export: Export { video: Video::H264, ..Default::default() }, ..whole.clone() };
+    assert!(!cut(&from, &info, &as_h264).1.hdr, "H.264 has no HDR");
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -202,10 +267,10 @@ fn several_parts() {
     // The second track is silent for the last part.
     edit.tracks[1].lane.split(15.0);
     edit.tracks[1].lane.0[1].level = 0;
-    for limit in [None, Some(20_000_000)] {
-        let (path, new) = cut(&from, &info, &edit.cut(false, limit));
+    for limit in [0, 20] {
+        let (path, new) = cut(&from, &info, &edit.cut(false, &Export { size: limit, ..Default::default() }));
         near(new.seconds, 9.0, 0.1);
-        assert_eq!((new.width, new.height, new.audio.len()), (202, 360, if limit.is_some() { 1 } else { 2 }));
+        assert_eq!((new.width, new.height, new.audio.len()), (202, 360, if limit > 0 { 1 } else { 2 }));
         let (white, loud) = flashes(&path);
         let wanted = [0.5, 1.5, 2.5, 3.75, 4.75, 5.0, 6.0, 7.0, 8.0];
         assert_eq!((white.len(), loud.len()), (wanted.len(), wanted.len()), "{white:?} {loud:?}");
@@ -213,7 +278,7 @@ fn several_parts() {
             near(*w, t, 0.04);
             near(*l, t, 0.03);
         }
-        if limit.is_none() {
+        if limit == 0 {
             let last = |track: &str| {
                 let args = ["-map", track, "-ss", "5", "-ac", "1", "-f", "f32le", "-"];
                 let out = Command::new("ffmpeg").args(["-v", "error", "-i"]).arg(&path).args(args).output().unwrap().stdout;
@@ -226,15 +291,15 @@ fn several_parts() {
     // Only quieter: the picture stays as it is.
     let mut quiet = Edit::new(&info);
     quiet.tracks[0].volume = 25;
-    let (path, new) = cut(&from, &info, &quiet.cut(false, None));
+    let (path, new) = cut(&from, &info, &quiet.cut(false, &Export::default()));
     assert_eq!((new.width, new.audio.len()), (640, 2));
     let loudest = |p: &Path| cut::waveform(p, 0, 20.0, 100, || true).into_iter().fold(0.0, f32::max);
     near(f64::from(loudest(&path) / loudest(&from)), 0.25, 0.03);
     let wave = cut::waveform(&from, 0, 20.0, 100, || true);
     assert!(wave.iter().enumerate().all(|(i, v)| (*v > 0.2) == (i % 5 == 0)), "{wave:?}");
     // It is small enough already.
-    assert!(edit.cut(false, None).ways(&from, &info, &path, 1.0).unwrap().iter().all(|w| !w.contains(&"copy".into())));
-    let whole = Edit::new(&info).cut(false, Some(20_000_000));
+    assert!(edit.cut(false, &Export::default()).ways(&from, &info, &path, 1.0).unwrap().iter().all(|w| !w.contains(&"copy".into())));
+    let whole = Edit::new(&info).cut(false, &Export { size: 20, ..Default::default() });
     assert!(whole.fits_as_it_is(&info));
     assert_eq!(cut(&from, &info, &whole).1.audio.len(), 1);
     std::fs::remove_dir_all(dir).unwrap();

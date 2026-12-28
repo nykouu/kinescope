@@ -131,8 +131,15 @@ The preview leaves out what is cut and plays what will be heard.
 
 *Fast* copies the picture as it is, so it can only start at a key frame, usually up to two
 seconds earlier. *Exact* encodes it again, on an NVIDIA card if there is one, and so do
-several parts and cropping. For chats and sites with a limit there are sizes to choose, among
-them those of Discord with and without Nitro. A clip that fits already is not encoded again.
+several parts and cropping.
+
+What the new clip is made of is up to the preset. *Like the Clip* changes nothing. Those for
+Discord, with and without Nitro, keep to its limits with AV1 and Opus, or H.265 where FFmpeg
+has no encoder for AV1. A clip that fits already is not encoded again. Under *Options* the
+size, video, audio, quality, resolution, frame rate and file type can be chosen one by one,
+and *Save as Preset* keeps them for next time.
+
+A click on the name at the top of the editor renames the clip.
 
 ## Streaming
 

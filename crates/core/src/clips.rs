@@ -206,14 +206,14 @@ pub fn into_folder(file: &Path, root: &Path, game: &str) -> io::Result<PathBuf> 
     Ok(to)
 }
 
-pub fn rename(clip: &Clip, title: &str) -> io::Result<PathBuf> {
+pub fn rename(clip: &Path, title: &str) -> io::Result<PathBuf> {
     let stem = crate::games::folder(title).ok_or_else(|| io::Error::other("A file can't have that name"))?;
-    let to = clip.path.with_file_name(format!("{stem}.{}", clip.path.extension().unwrap_or_default().to_string_lossy()));
-    if to == clip.path {
+    let to = clip.with_file_name(format!("{stem}.{}", clip.extension().unwrap_or_default().to_string_lossy()));
+    if to == clip {
         return Ok(to);
     }
     let to = names::free(&to);
-    fs::rename(&clip.path, &to)?;
+    fs::rename(clip, &to)?;
     Ok(to)
 }
 
@@ -380,11 +380,9 @@ pub fn cut_folder(s: &Settings, from: &Path) -> PathBuf {
 }
 
 /// Where a cut goes, and the hidden name it has until it is complete.
-pub fn cut_names(from: &Path, folder: &Path, small: bool) -> (PathBuf, PathBuf) {
+pub fn cut_names(from: &Path, folder: &Path, extension: &str) -> (PathBuf, PathBuf) {
     let stem = from.file_stem().unwrap_or_default().to_string_lossy();
     let stem = stem.strip_suffix(" trimmed").unwrap_or(&stem);
-    // The small ones are for sharing, and that works everywhere.
-    let extension = if small { "mp4".into() } else { from.extension().unwrap_or_default().to_string_lossy() };
     let to = names::free(&folder.join(format!("{stem} trimmed.{extension}")));
     let hidden = folder.join(format!("{UNFINISHED}{}.{extension}", std::process::id()));
     (to, names::free(&hidden))
@@ -435,10 +433,10 @@ mod tests {
         assert!(!root.join("Replays/Hades II").exists());
         fs::write(root.join("Replays/Other.mp4"), "y").unwrap();
         let boss = Clip { path: root.join("Replays/Boss.mp4"), ..boss };
-        assert_eq!(rename(&boss, "Other").unwrap(), root.join("Replays/Other (2).mp4"), "nothing is overwritten");
+        assert_eq!(rename(&boss.path, "Other").unwrap(), root.join("Replays/Other (2).mp4"), "nothing is overwritten");
         assert_eq!(cut_folder(&s, &root.join("Replays/Hades II/Boss.mp4")), s.trimmed().join("Hades II"));
         assert_eq!(cut_folder(&s, &root.join("Recording 1.mp4")), s.trimmed());
-        assert_eq!(cut_names(Path::new("/a/B trimmed.mp4"), Path::new("/t"), false).0, Path::new("/t/B trimmed.mp4"));
+        assert_eq!(cut_names(Path::new("/a/B trimmed.mp4"), Path::new("/t"), "mp4").0, Path::new("/t/B trimmed.mp4"));
         // All in one folder: the names say what is what.
         let one = Settings { replays_folder: Some(root.clone()), trimmed_folder: Some(root.clone()), ..s.clone() };
         fs::write(root.join("Replay_9 trimmed.mp4"), "x").unwrap();

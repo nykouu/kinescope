@@ -1,6 +1,7 @@
 //! Cutting clips: what to keep, and how FFmpeg does it.
 
 use crate::clips::{file, run, strings, Info, Sound, TONES};
+use crate::export::{self, Audio, Detail, Export, How, Video};
 use std::ffi::OsString;
 use std::io::Read;
 use std::path::Path;
@@ -156,8 +157,9 @@ impl Edit {
         self.tracks.iter().filter(|t| t.on).map(voice).collect()
     }
 
-    pub fn cut(&self, exact: bool, limit: Option<u64>) -> Cut {
-        Cut { parts: self.kept(), exact, tracks: self.heard(), mix: self.mix, crop: self.crop, limit }
+    pub fn cut(&self, exact: bool, export: &Export) -> Cut {
+        let limit = (export.size > 0).then(|| u64::from(export.size) * 1_000_000);
+        Cut { parts: self.kept(), exact, tracks: self.heard(), mix: self.mix, crop: self.crop, limit, export: export.clone() }
     }
 }
 
@@ -194,7 +196,7 @@ impl Voice {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Cut {
     /// From and to, in order
     pub parts: Vec<(f64, f64)>,
@@ -207,6 +209,8 @@ pub struct Cut {
     pub crop: Option<Crop>,
     /// The most bytes the file may have. The picture gets as good as that allows, and the audio becomes one track.
     pub limit: Option<u64>,
+    /// The formats, and the largest picture
+    pub export: Export,
 }
 
 /// The last moment before `at` where a cut without encoding can start. Usually up to two seconds earlier.
@@ -233,24 +237,6 @@ pub fn key_frame(path: &Path, info: &Info, at: f64) -> Result<f64, String> {
     Ok(0.0)
 }
 
-/// How to encode the picture again, the best way first. Each has to be tried, as only that shows whether the graphics card can.
-fn encoders(video: &str) -> &'static [&'static [&'static str]] {
-    match video {
-        // The last one is for Fedora and openSUSE, whose FFmpeg comes without x264.
-        "h264" => &[
-            &["h264_nvenc", "-preset", "p6", "-rc", "vbr", "-cq", "18", "-b:v", "0"],
-            &["libx264", "-preset", "fast", "-crf", "17"],
-            &["libopenh264", "-b:v", "40M"],
-        ],
-        "hevc" => &[
-            &["hevc_nvenc", "-preset", "p6", "-rc", "vbr", "-cq", "20", "-b:v", "0"],
-            &["libx265", "-preset", "fast", "-crf", "18", "-x265-params", "log-level=error"],
-        ],
-        "av1" => &[&["av1_nvenc", "-preset", "p6", "-rc", "vbr", "-cq", "24", "-b:v", "0"], &["libsvtav1", "-preset", "7", "-crf", "22"]],
-        _ => &[&["libvpx-vp9", "-crf", "22", "-b:v", "0", "-row-mt", "1", "-cpu-used", "4"]],
-    }
-}
-
 /// What fits into a file of limited size
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Fit {
@@ -266,17 +252,75 @@ impl Cut {
         self.parts.iter().map(|(a, b)| b - a).sum()
     }
 
-    /// Whether the picture can stay as it is. Then it's done at once, and nothing gets worse.
-    pub fn can_copy(&self) -> bool {
-        self.parts.len() == 1 && self.crop.is_none()
+    /// The picture before anything makes it smaller
+    fn shape(&self, info: &Info) -> (u32, u32) {
+        self.crop.map_or((info.width, info.height), |c| (c.width, c.height))
     }
 
-    /// Whether the limit is no problem even without encoding again
+    /// The shorter side, as large as the options allow
+    fn side(&self, info: &Info) -> u32 {
+        let (w, h) = self.shape(info);
+        let side = w.min(h);
+        if self.export.height == 0 {
+            side
+        } else {
+            side.min(self.export.height)
+        }
+    }
+
+    fn rate(&self, info: &Info) -> f64 {
+        if self.export.fps == 0 {
+            info.fps
+        } else {
+            info.fps.min(self.export.fps.into())
+        }
+    }
+
+    /// The size of the picture when its shorter side has so many pixels. FFmpeg needs even numbers.
+    fn scaled(&self, info: &Info, side: u32) -> (u32, u32) {
+        let (width, height) = self.shape(info);
+        let now = width.min(height);
+        let other = |v: u32| if side == now { v & !1 } else { ((f64::from(v) * f64::from(side) / f64::from(now) / 2.0).round() as u32 * 2).max(2) };
+        (other(width), other(height))
+    }
+
+    /// The size and frame rate without a limit for the file
+    pub fn picture(&self, info: &Info) -> (u32, u32, f64) {
+        let (w, h) = self.scaled(info, self.side(info));
+        (w, h, self.rate(info))
+    }
+
+    fn keeps_picture(&self, info: &Info) -> bool {
+        let (w, h) = self.shape(info);
+        self.parts.len() == 1 && self.crop.is_none() && self.side(info) == w.min(h) && info.fps - self.rate(info) < 0.5
+    }
+
+    /// Whether the picture can stay as it is. Then it's done at once, and nothing gets worse.
+    pub fn can_copy(&self, info: &Info) -> bool {
+        let e = &self.export;
+        let format = e.video == Video::Same || e.codecs(info).contains(&info.video.as_str());
+        self.keeps_picture(info) && format && e.detail == Detail::High
+    }
+
+    /// Whether the limit is no problem even without encoding again. Nothing looks better than that.
     pub fn fits_as_it_is(&self, info: &Info) -> bool {
-        // Only what every browser plays, because that is what the small ones are for.
-        let plays = info.video == "h264" && !info.ten_bit;
+        // What plays in even fewer places than what was asked for, stays out.
+        let plays = !info.ten_bit && self.export.codecs(info).contains(&info.video.as_str());
         let size = info.size as f64 / info.seconds * self.length();
-        !self.exact && self.can_copy() && plays && self.limit.is_some_and(|l| info.size > 0 && size < l as f64 * 0.95)
+        !self.exact && self.keeps_picture(info) && plays && self.limit.is_some_and(|l| info.size > 0 && size < l as f64 * 0.95)
+    }
+
+    /// Whether saving will leave the picture as it is
+    pub fn copies(&self, info: &Info) -> bool {
+        !self.exact && if self.limit.is_some() { self.fits_as_it_is(info) } else { self.can_copy(info) }
+    }
+
+    /// The ending of the new file, or why there can't be one
+    pub fn extension(&self, info: &Info, from: &Path) -> Result<String, String> {
+        let mut info = info.clone();
+        // Only what is heard has to fit.
+        info.audio = self.tracks.iter().filter_map(|t| info.audio.get(t.index).cloned()).collect();
+        self.export.extension(&info, &from.extension().unwrap_or_default().to_string_lossy(), self.copies(&info))
     }
 
     /// The ways to do it, as FFmpeg's arguments. If one fails, the next may work. `room`: a little less than 1 when the
@@ -285,70 +329,112 @@ impl Cut {
         if self.parts.is_empty() {
             return Err("Nothing is left of the clip".into());
         }
-        if self.limit.is_some() {
-            let mut ways = self.small_ways(from, info, to, &self.fit(info, room)?);
-            if room == 1.0 && self.fits_as_it_is(info) {
-                ways.insert(0, self.arguments(from, info, to, &["copy"], ""));
+        let mut ways = Vec::new();
+        if self.copies(info) && room == 1.0 {
+            ways.push(self.arguments(from, info, to, &info.video, None, ""));
+            if self.limit.is_none() {
+                return Ok(ways);
             }
-            return Ok(ways);
         }
-        if !self.exact && self.can_copy() {
-            return Ok(vec![self.arguments(from, info, to, &["copy"], "")]);
+        let mut plain = Vec::new();
+        let mut too_long = String::new();
+        for codec in self.export.codecs(info) {
+            let (filter, how) = if self.limit.is_some() {
+                // What fits as AV1 may be too long for H.264.
+                let fit = match self.fit(info, codec, room) {
+                    Ok(f) => f,
+                    Err(e) => {
+                        too_long = e;
+                        continue;
+                    }
+                };
+                (self.filter(info, (fit.width, fit.height), Some(fit.fps)), How::Rate(fit.kbit))
+            } else {
+                let (w, h, fps) = self.picture(info);
+                (self.filter(info, (w, h), (info.fps - fps >= 0.5).then_some(fps)), How::Good(self.export.detail))
+            };
+            for e in export::encoders(codec, how) {
+                if info.hdr && !self.keeps_depth(info, codec) {
+                    let with = if filter.is_empty() { TONES.into() } else { format!("{filter},{TONES}") };
+                    ways.push(self.arguments(from, info, to, codec, Some(&e), &with));
+                    // Not every FFmpeg has these filters.
+                    plain.push(self.arguments(from, info, to, codec, Some(&e), &filter));
+                } else {
+                    ways.push(self.arguments(from, info, to, codec, Some(&e), &filter));
+                }
+            }
         }
-        Ok(encoders(&info.video).iter().map(|e| self.arguments(from, info, to, e, &self.crop_filter())).collect())
+        ways.extend(plain);
+        if ways.is_empty() {
+            Err(too_long)
+        } else {
+            Ok(ways)
+        }
     }
 
-    fn crop_filter(&self) -> String {
-        self.crop.map(|c| format!("crop={}:{}:{}:{}", c.width, c.height, c.x, c.y)).unwrap_or_default()
+    /// Cropping, the size and the frame rate. Empty: nothing of that
+    fn filter(&self, info: &Info, (width, height): (u32, u32), fps: Option<f64>) -> String {
+        let (w, h) = self.shape(info);
+        let crop = self.crop.map(|c| format!("crop={}:{}:{}:{}", c.width, c.height, c.x, c.y));
+        // One pixel less because of an odd number is up to the encoder.
+        let scale = (self.limit.is_some() || (width, height) != (w & !1, h & !1)).then(|| format!("scale={width}:{height}"));
+        [crop, scale, fps.map(|f| format!("fps={f}"))].into_iter().flatten().collect::<Vec<_>>().join(",")
+    }
+
+    /// Whether 10 bits, and with them HDR, stay. Small files are for sharing, and H.264 with it plays almost nowhere.
+    fn keeps_depth(&self, info: &Info, codec: &str) -> bool {
+        info.ten_bit && self.limit.is_none() && (codec != "h264" || info.video == "h264")
+    }
+
+    /// How much room to aim for next, after a file of `size` bytes with `room`. None: it is small enough
+    ///
+    /// Encoders only roughly keep to a rate. AV1 can be at almost twice of it in a clip of a few seconds.
+    pub fn less(&self, room: f64, size: u64) -> Option<f64> {
+        let limit = self.limit.filter(|l| size > *l)? as f64;
+        Some(room * (limit / size as f64 * 0.95).clamp(0.3, 0.9))
     }
 
     /// How good the picture can be within the limit
-    pub fn fit(&self, info: &Info, room: f64) -> Result<Fit, String> {
+    pub fn fit(&self, info: &Info, codec: &str, room: f64) -> Result<Fit, String> {
         let limit = self.limit.ok_or("no limit")? as f64;
-        let audio = if self.tracks.is_empty() { 0.0 } else { 128.0 };
+        let audio = self.tracks.first().and_then(|t| info.audio.get(t.index)).map_or(0.0, |a| match self.export.sound(a, true).0 {
+            "opus" => 96.0,
+            "mp3" => 160.0,
+            "ac3" => 192.0,
+            "flac" => 1100.0,
+            "pcm_s24le" => 2304.0,
+            _ => 128.0,
+        });
         // The container itself needs some space too.
         let video = limit * 8.0 / 1000.0 * 0.96 * room / self.length() - audio;
-        if video < 200.0 {
+        // The newer formats need less for the same picture.
+        let thrift = match codec {
+            "av1" => 0.55,
+            "hevc" => 0.65,
+            _ => 1.0,
+        };
+        if video < 200.0 * thrift {
             return Err("This is too long for that size. Keep less of it, or choose a larger size".into());
         }
-        let (width, height) = self.crop.map_or((info.width, info.height), |c| (c.width, c.height));
         // The shorter side says how sharp it is, also for upright pictures.
-        let side = width.min(height);
-        let size = |s: u32| {
-            let other = |v: u32| if s == side { v & !1 } else { ((f64::from(v) * f64::from(s) / f64::from(side) / 2.0).round() as u32 * 2).max(2) };
-            (other(width), other(height))
-        };
+        let side = self.side(info);
+        let size = |s: u32| self.scaled(info, s);
         // Enough bits for each pixel, or a smaller picture looks better.
         let pixels = |s: u32, fps: f64| f64::from(size(s).0) * f64::from(size(s).1) * fps;
-        let suits = |s: u32, fps: f64| video * 1000.0 / pixels(s, fps) >= 0.04;
+        let suits = |s: u32, fps: f64| video * 1000.0 / pixels(s, fps) >= 0.04 * thrift;
         let sides = [side, 1440, 1080, 900, 720, 540, 480, 360].into_iter().filter(|s| *s <= side);
-        let fps = info.fps.min(60.0);
+        // More than 60 only for those who ask for it
+        let fps = self.rate(info).min(if self.export.fps > 60 { 1000.0 } else { 60.0 });
         let found = sides.clone().find(|s| *s >= 720.min(side) && suits(*s, fps)).map(|s| (s, fps));
         let found = found.or_else(|| sides.clone().find(|s| suits(*s, fps.min(30.0))).map(|s| (s, fps.min(30.0))));
         let (s, fps) = found.unwrap_or((360.min(side), fps.min(30.0)));
         // More than this makes nothing better, only larger.
-        let most = pixels(s, fps) * 0.25 / 1000.0;
+        let most = pixels(s, fps) * 0.25 * thrift / 1000.0;
         Ok(Fit { width: size(s).0, height: size(s).1, fps, kbit: video.min(most.max(1000.0)) as u32 })
     }
 
-    fn small_ways(&self, from: &Path, info: &Info, to: &Path, fit: &Fit) -> Vec<Vec<OsString>> {
-        let rate = |f: f64| format!("{}k", (f64::from(fit.kbit) * f) as u32);
-        let (rate, most, buffer) = (rate(1.0), rate(1.4), rate(2.0));
-        let crop = self.crop.map(|_| self.crop_filter() + ",").unwrap_or_default();
-        let filter = format!("{crop}scale={}:{},fps={}", fit.width, fit.height, fit.fps);
-        let encoders: [&[&str]; 3] = [&["h264_nvenc", "-preset", "p6", "-rc", "vbr"], &["libx264", "-preset", "medium"], &["libopenh264"]];
-        let one = |e: &[&str], filter: &str| {
-            let all = [e, &["-b:v", &rate, "-maxrate", &most, "-bufsize", &buffer, "-pix_fmt", "yuv420p"]].concat();
-            self.arguments(from, info, to, &all, filter)
-        };
-        let mut ways: Vec<_> = encoders.iter().map(|e| one(e, &filter)).collect();
-        if info.hdr {
-            ways.splice(0..0, encoders.iter().map(|e| one(e, &format!("{filter},{TONES}"))));
-        }
-        ways
-    }
-
-    fn arguments(&self, from: &Path, info: &Info, to: &Path, video: &[&str], filter: &str) -> Vec<OsString> {
+    /// `codec`: the format of the new picture. `encoder`: None keeps it as it is.
+    fn arguments(&self, from: &Path, info: &Info, to: &Path, codec: &str, encoder: Option<&[String]>, filter: &str) -> Vec<OsString> {
         let small = self.limit.is_some();
         let mixed = (self.mix || small) && self.tracks.len() > 1;
         let several = self.parts.len() > 1;
@@ -366,7 +452,10 @@ impl Cut {
         if !several {
             add(&["-t", &format!("{:.6}", self.length())]);
         }
-        let copy_audio = !several && !mixed && !small && self.tracks.iter().all(Voice::is_plain);
+        // The format that each track gets
+        let sounds: Vec<(&str, u32)> = self.tracks.iter().map(|t| info.audio.get(t.index).map_or(("aac", 0), |a| self.export.sound(a, small))).collect();
+        let stays = |t: &Voice, new: &str| info.audio.get(t.index).is_some_and(|a| self.export.audio == Audio::Same || a.codec == new);
+        let copy_audio = !several && !mixed && !small && self.tracks.iter().zip(&sounds).all(|(t, s)| t.is_plain() && stays(t, s.0));
 
         let mut graph = Vec::new();
         let mut voices: Vec<String> = Vec::new();
@@ -406,24 +495,31 @@ impl Cut {
         }
         for (i, voice) in voices.iter().enumerate() {
             add(&["-map", voice]);
-            let like = info.audio.get(self.tracks[i].index).filter(|_| !small);
-            for (option, value) in audio_codec(like, mixed) {
+            for (option, value) in audio_codec(sounds[i], mixed, small) {
                 add(&[&format!("{option}:a:{i}"), value]);
             }
         }
         add(&["-c:v"]);
-        add(video);
+        match encoder {
+            Some(e) => e.iter().for_each(|a| add(&[a])),
+            None => add(&["copy"]),
+        }
         if !filter.is_empty() && !several {
             add(&["-vf", filter]);
         }
-        if video != ["copy"] && info.ten_bit && !small {
-            add(&["-pix_fmt", if video[0].ends_with("nvenc") { "p010le" } else { "yuv420p10le" }]);
-        }
-        if video != ["copy"] && info.hdr && !small {
-            add(&["-color_primaries", "bt2020", "-color_trc", "smpte2084", "-colorspace", "bt2020nc"]);
+        if let Some(e) = encoder {
+            let deep = self.keeps_depth(info, codec);
+            if deep {
+                add(&["-pix_fmt", if e[0].ends_with("nvenc") { "p010le" } else { "yuv420p10le" }]);
+            } else if small || info.ten_bit || codec != info.video {
+                add(&["-pix_fmt", "yuv420p"]);
+            }
+            if deep && info.hdr {
+                add(&["-color_primaries", "bt2020", "-color_trc", "smpte2084", "-colorspace", "bt2020nc"]);
+            }
         }
         // Otherwise some players don't take the file.
-        if info.video == "hevc" && !small && !to.extension().is_some_and(|e| e == "mkv" || e == "ts") {
+        if codec == "hevc" && !to.extension().is_some_and(|e| e == "mkv" || e == "ts") {
             add(&["-tag:v", "hvc1"]);
         }
         let mix = self.tracks.iter().map(|t| t.name.as_str()).filter(|n| !n.is_empty()).collect::<Vec<_>>().join(" + ");
@@ -449,19 +545,26 @@ const MIX: &str = "amix=inputs={n}:normalize=0:dropout_transition=0,alimiter=lim
 /// The encoder's default since FFmpeg 9.1, nmr, can get stuck forever on some sounds.
 const AAC: (&str, &str) = ("-aac_coder", "twoloop");
 
-/// The same format as before. None: what plays everywhere
-fn audio_codec(like: Option<&Sound>, mixed: bool) -> Vec<(&'static str, &'static str)> {
-    let Some(s) = like else { return vec![("-c", "aac"), ("-b", "128k"), AAC] };
-    let rate = |mix, one| if mixed { mix } else { one };
-    match (s.codec.as_str(), s.bits) {
-        ("opus", _) => vec![("-c", "libopus"), ("-b", rate("192k", "160k"))],
-        ("mp3", _) => vec![("-c", "libmp3lame"), ("-b", "256k")],
-        ("ac3", _) => vec![("-c", "ac3"), ("-b", "384k")],
-        ("flac", _) => vec![("-c", "flac")],
-        ("pcm_s16le", _) => vec![("-c", "pcm_s16le")],
+/// FFmpeg's options for an audio format. `mixed`: several tracks in one
+fn audio_codec((codec, _): (&str, u32), mixed: bool, small: bool) -> Vec<(&'static str, &'static str)> {
+    let rate = |small_one, mix, one| {
+        if small {
+            small_one
+        } else if mixed {
+            mix
+        } else {
+            one
+        }
+    };
+    match codec {
+        "opus" => vec![("-c", "libopus"), ("-b", rate("96k", "192k", "160k"))],
+        "mp3" => vec![("-c", "libmp3lame"), ("-b", rate("160k", "256k", "256k"))],
+        "ac3" => vec![("-c", "ac3"), ("-b", rate("192k", "384k", "384k"))],
+        "flac" => vec![("-c", "flac")],
+        "pcm_s16le" => vec![("-c", "pcm_s16le")],
         // FFmpeg 6 says 32 bits in MP4 files without the second one, and then there is only noise.
-        ("pcm_s24le", _) => vec![("-c", "pcm_s24le"), ("-bits_per_raw_sample", "24")],
-        _ => vec![("-c", "aac"), ("-b", rate("256k", "192k")), AAC],
+        "pcm_s24le" => vec![("-c", "pcm_s24le"), ("-bits_per_raw_sample", "24")],
+        _ => vec![("-c", "aac"), ("-b", rate("128k", "256k", "192k")), AAC],
     }
 }
 
@@ -571,18 +674,46 @@ mod tests {
             mix: false,
             crop,
             limit: Some(mb * 1_000_000),
+            export: Export::default(),
         };
-        let fit = |s, mb| cut(s, mb, None).fit(&i, 1.0);
+        let fit = |s, mb| cut(s, mb, None).fit(&i, "h264", 1.0);
         assert_eq!(fit(5.0, 50).unwrap().height, 1440);
         let f = fit(30.0, 20).unwrap();
         assert!((720..=1080).contains(&f.height) && f.fps == 60.0 && f.kbit < 5333, "{f:?}");
         assert!(fit(60.0, 10).unwrap().fps == 30.0);
         assert!(fit(600.0, 10).is_err());
         assert!(fit(10.0, 500).unwrap().kbit < 60_000, "not larger than it has to be");
-        let up = cut(30.0, 20, Some(Crop::with_shape(&i, 9, 16))).fit(&i, 1.0).unwrap();
+        let up = cut(30.0, 20, Some(Crop::with_shape(&i, 9, 16))).fit(&i, "h264", 1.0).unwrap();
         assert!(up.height > up.width && up.width >= 720 && up.width % 2 == 0, "{up:?}");
         // 150 MB in ten minutes
         assert!(cut(60.0, 20, None).fits_as_it_is(&i) && !cut(120.0, 20, None).fits_as_it_is(&i));
         assert!(!cut(60.0, 20, Some(Crop::with_shape(&i, 1, 1))).fits_as_it_is(&i));
+
+        // The same space holds more with a newer format.
+        let av1 = cut(60.0, 10, None).fit(&i, "av1", 1.0).unwrap();
+        let h264 = fit(60.0, 10).unwrap();
+        assert!(av1.height > h264.height || av1.fps > h264.fps, "{av1:?} {h264:?}");
+        let mut less = cut(5.0, 50, None);
+        (less.export.height, less.export.fps) = (720, 30);
+        let f = less.fit(&i, "h264", 1.0).unwrap();
+        assert_eq!((f.width, f.height, f.fps), (1280, 720, 30.0));
+        assert!(!less.fits_as_it_is(&i));
+    }
+
+    #[test]
+    fn what_can_stay() {
+        let i = info(10.0);
+        let cut = |export: Export| Edit::new(&i).cut(false, &export);
+        assert!(cut(Export::default()).copies(&i) && cut(Export { height: 1440, fps: 120, ..Default::default() }).copies(&i));
+        for e in [
+            Export { height: 1080, ..Default::default() },
+            Export { fps: 30, ..Default::default() },
+            Export { detail: Detail::Balanced, ..Default::default() },
+            Export { video: Video::Av1, ..Default::default() },
+        ] {
+            assert!(!cut(e.clone()).copies(&i), "{e:?}");
+        }
+        assert!(cut(Export { video: Video::H264, audio: Audio::Opus, ..Default::default() }).copies(&i), "only the sound changes");
+        assert_eq!(cut(Export { height: 1080, fps: 30, ..Default::default() }).picture(&i), (1920, 1080, 30.0));
     }
 }

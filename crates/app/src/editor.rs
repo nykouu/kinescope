@@ -5,13 +5,14 @@ use crate::crop;
 use crate::gallery_page::clock;
 use crate::shortcuts;
 use crate::timeline::{self, Happened, Place, Timeline};
-use crate::tracks::{Edit as Asked, Item, Tracks};
+use crate::tracks::{ask_name, Edit as Asked, Item, Tracks};
 use crate::view::View;
 use crate::widgets::{group, row, Choice};
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 use kinescope_core::clips::{self, Info};
 use kinescope_core::cut::{self, Crop, Cut, Edit, Voice};
+use kinescope_core::export::{self, Export, Video};
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -26,13 +27,12 @@ const SHAPES: [(&str, Option<(u32, u32)>); 6] = [
     ("4:5, Portrait", Some((4, 5))),
     ("4:3", Some((4, 3))),
 ];
-/// In megabytes
-const SIZES: [(&str, u64); 5] = [("Discord, 20 MB", 20), ("Discord Nitro Basic, 50 MB", 50), ("Discord Nitro, 500 MB", 500), ("10 MB", 10), ("100 MB", 100)];
-
 struct State {
+    app: App,
     window: adw::Window,
     toasts: adw::ToastOverlay,
-    path: PathBuf,
+    /// Changes when the clip gets another name
+    path: RefCell<PathBuf>,
     /// Where the new clip goes
     folder: PathBuf,
     info: Info,
@@ -56,8 +56,12 @@ struct State {
     watchers: RefCell<Vec<Box<dyn Fn()>>>,
     timeline: RefCell<Option<Timeline>>,
     exact: Cell<bool>,
-    /// The most the file may have, in megabytes
-    limit: Cell<Option<u64>>,
+    /// What the new clip becomes
+    export: RefCell<Export>,
+    /// The video formats that this computer can make, once that is known
+    works: RefCell<Option<&'static [&'static str]>>,
+    /// The name at the top, which can be changed
+    name: gtk::Button,
     /// Plays next to the silent picture, unless that has the right sound by itself.
     sound: RefCell<Option<gtk::MediaFile>>,
     /// That is so.
@@ -96,23 +100,30 @@ impl std::ops::Deref for Editor {
 }
 
 pub fn open(app: &App, path: &Path, saved: impl Fn() + 'static) {
-    let title = path.file_stem().unwrap_or_default().to_string_lossy().replace('_', " ");
+    let title = title(path);
     let toasts = adw::ToastOverlay::new();
     let bar = adw::ToolbarView::new();
-    bar.add_top_bar(&adw::HeaderBar::new());
+    let header = adw::HeaderBar::new();
+    bar.add_top_bar(&header);
     let window = adw::Window::builder().title(title).default_width(1100).default_height(800).width_request(360).height_request(400).content(&toasts).build();
     window.set_application(app.window.application().as_ref());
     toasts.set_child(Some(&bar));
     window.present();
     let path = path.to_owned();
     let folder = clips::cut_folder(&app.settings(), &path);
+    let app = app.clone();
     glib::spawn_future_local(async move {
         let p = path.clone();
         match gio::spawn_blocking(move || clips::info(&p)).await.unwrap_or_else(|_| Err("It could not be read".into())) {
-            Ok(info) => bar.set_content(Some(&Editor::build(window, toasts, (path, folder), info, Box::new(saved)))),
+            Ok(info) => bar.set_content(Some(&Editor::build(&app, (window, header, toasts), (path, folder), info, Box::new(saved)))),
             Err(e) => bar.set_content(Some(&adw::StatusPage::builder().title("This Clip Can’t Be Opened").description(glib::markup_escape_text(&e)).build())),
         }
     });
+}
+
+/// Its name, as people read it
+fn title(path: &Path) -> String {
+    path.file_stem().unwrap_or_default().to_string_lossy().replace('_', " ")
 }
 
 /// Ends it. While it is still playing, GStreamer would keep everything it has open.
@@ -163,7 +174,13 @@ fn tenths(t: f64) -> String {
 }
 
 impl Editor {
-    fn build(window: adw::Window, toasts: adw::ToastOverlay, (path, folder): (PathBuf, PathBuf), info: Info, saved: Box<dyn Fn()>) -> gtk::Widget {
+    fn build(
+        app: &App,
+        (window, header, toasts): (adw::Window, adw::HeaderBar, adw::ToastOverlay),
+        (path, folder): (PathBuf, PathBuf),
+        info: Info,
+        saved: Box<dyn Fn()>,
+    ) -> gtk::Widget {
         let edit = Rc::new(RefCell::new(Edit::new(&info)));
         let picture = gtk::Picture::builder().vexpand(true).hexpand(true).css_classes(["k-video"]).build();
         let e = Editor(Rc::new(State {
@@ -182,7 +199,9 @@ impl Editor {
             next: Cell::default(),
             position: Cell::default(),
             exact: Cell::default(),
-            limit: Cell::default(),
+            export: RefCell::new(export::presets().remove(0)),
+            works: RefCell::default(),
+            name: gtk::Button::builder().css_classes(["flat", "k-title"]).tooltip_text("Rename").build(),
             sound: RefCell::default(),
             plain: Cell::new(true),
             mixed: RefCell::default(),
@@ -201,15 +220,16 @@ impl Editor {
             process: RefCell::default(),
             saving: Cell::default(),
             cancelled: Cell::default(),
+            app: app.clone(),
             window,
             toasts,
-            path,
+            path: RefCell::new(path),
             folder,
             info,
             saved,
         }));
         let me = Rc::downgrade(&e.0);
-        let timeline = Timeline::new(e.path.clone(), e.info.clone(), edit, move |what| {
+        let timeline = Timeline::new(e.path(), e.info.clone(), edit, move |what| {
             if let Some(me) = me.upgrade() {
                 Editor(me).follow_timeline(what);
             }
@@ -217,6 +237,7 @@ impl Editor {
         *e.timeline.borrow_mut() = Some(timeline.clone());
         e.follow_media();
         e.keys();
+        header.set_title_widget(Some(&e.title()));
 
         let (crop_group, frame) = e.cropping();
         e.view.add(&frame);
@@ -243,7 +264,7 @@ impl Editor {
             .child(&adw::Bin::builder().child(&right).margin_start(3).margin_end(12).margin_bottom(12).margin_top(3).build())
             .build();
         let me = e.clone();
-        e.save.connect_clicked(move |_| if me.saving.get() { me.cancel() } else { me.export() });
+        e.save.connect_clicked(move |_| if me.saving.get() { me.cancel() } else { me.save() });
         let bottom = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(9).margin_end(12).margin_start(3).build();
         bottom.append(&e.note);
         bottom.append(&e.progress);
@@ -712,7 +733,7 @@ impl Editor {
 
     async fn mix_to(&self, tracks: &[Voice], to: &Path) -> Result<(), String> {
         std::fs::create_dir_all(listen_folder()).map_err(|e| e.to_string())?;
-        let args = cut::listen(&self.path, tracks, to);
+        let args = cut::listen(&self.path(), tracks, to);
         let mut all: Vec<&std::ffi::OsStr> = vec!["ffmpeg".as_ref()];
         all.extend(args.iter().map(|a| a.as_os_str()));
         let process = gio::Subprocess::newv(&all, gio::SubprocessFlags::NONE).map_err(|_| "FFmpeg is missing".to_owned())?;
@@ -746,7 +767,7 @@ impl Editor {
         let me = self.clone();
         glib::spawn_future_local(async move {
             while let Some(t) = me.next.take() {
-                let (path, hdr) = (me.path.clone(), me.info.hdr);
+                let (path, hdr) = (me.path(), me.info.hdr);
                 let height = if me.view.is_whole() { 720 } else { me.info.height.clamp(720, 2160) & !1 };
                 let data = gio::spawn_blocking(move || clips::frame(&path, t, height, hdr)).await;
                 if let Some(texture) = data.ok().and_then(Result::ok).and_then(|d| gdk::Texture::from_bytes(&glib::Bytes::from_owned(d)).ok()) {
@@ -783,7 +804,7 @@ impl Editor {
                 "picture-in" => me.view.zoom(1.25),
                 "picture-out" => me.view.zoom(1.0 / 1.25),
                 "picture-whole" => me.view.show_all(),
-                "export" if !me.saving.get() => me.export(),
+                "export" if !me.saving.get() && me.save.is_sensitive() => me.save(),
                 _ => {}
             }
             glib::Propagation::Stop
@@ -887,7 +908,7 @@ impl Editor {
             let edit = me.edit.borrow().clone();
             let several = edit.tracks.iter().filter(|t| t.on).count() > 1;
             // For a limited size they are mixed anyway.
-            mix.set_sensitive(several && me.limit.get().is_none());
+            mix.set_sensitive(several && me.export.borrow().size == 0);
             mix.set_active(edit.mix);
             let mut number = 0;
             let items = edit.tracks.iter().map(|t| {
@@ -965,11 +986,11 @@ impl Editor {
         (group, area)
     }
 
+    /// The preset, everything it consists of, and presets of one's own
     fn export_as(&self) -> adw::PreferencesGroup {
         let group = group("New Clip");
-        let names: Vec<&str> = std::iter::once("Any").chain(SIZES.iter().map(|s| s.0)).chain(["Other…"]).collect();
-        let size = adw::ComboRow::builder().title("Size at Most").model(&gtk::StringList::new(&names)).build();
-        let other = adw::SpinRow::builder().title("Megabytes").adjustment(&gtk::Adjustment::new(25.0, 1.0, 100_000.0, 1.0, 10.0, 0.0)).visible(false).build();
+        let preset = adw::ComboRow::builder().title("Preset").build();
+        let options = adw::ExpanderRow::builder().title("Options").build();
         let me = self.clone();
         let choice = Choice::new(&[(false, "Fast"), (true, "Exact")], move |exact| {
             me.exact.set(exact);
@@ -978,35 +999,166 @@ impl Editor {
         choice.widget.update_property(&[gtk::accessible::Property::Label("How to cut")]);
         choice.set(false);
         let how = row("Cut", "", &choice.widget);
-        group.add(&size);
-        group.add(&other);
+        group.add(&preset);
+        group.add(&options);
         group.add(&how);
-        let (me, o) = (self.clone(), other.clone());
-        size.connect_selected_notify(move |r| {
-            let i = r.selected() as usize;
-            o.set_visible(i > SIZES.len());
-            me.limit.set(i.checked_sub(1).map(|i| SIZES.get(i).map_or(o.value() as u64, |s| s.1)));
+
+        let size = adw::SpinRow::builder().title("Size at Most").adjustment(&gtk::Adjustment::new(0.0, 0.0, 100_000.0, 1.0, 10.0, 0.0)).build();
+        size.connect_output(|r| {
+            let mb = r.value() as u32;
+            r.set_text(&if mb == 0 { "Any".into() } else { format!("{mb} MB") });
+            true
+        });
+        size.connect_input(|r| {
+            let text = r.text();
+            let number: String = text.trim().chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
+            Some(Ok(number.parse().unwrap_or(0.0)))
+        });
+        options.add_row(&size);
+        let me = self.clone();
+        size.connect_value_notify(move |r| {
+            let mb = r.value() as u32;
+            me.export(|e| e.size = mb);
+        });
+        // A row for each of the others: shows it, and changes it
+        type Show = Box<dyn Fn(&Export)>;
+        let mut shows: Vec<Show> = Vec::new();
+        fn add<T: Copy + PartialEq + 'static>(
+            me: &Editor,
+            to: &adw::ExpanderRow,
+            title: &str,
+            all: &'static [(T, &'static str)],
+            get: fn(&Export) -> T,
+            set: fn(&mut Export, T),
+        ) -> (adw::ComboRow, Show) {
+            let names: Vec<&str> = all.iter().map(|a| a.1).collect();
+            let row = adw::ComboRow::builder().title(title).model(&gtk::StringList::new(&names)).build();
+            to.add_row(&row);
+            let me = me.clone();
+            row.connect_selected_notify(move |r| {
+                if let Some((v, _)) = all.get(r.selected() as usize) {
+                    me.export(|e| set(e, *v));
+                }
+            });
+            let r = row.clone();
+            (row, Box::new(move |e| r.set_selected(all.iter().position(|a| a.0 == get(e)).map_or(gtk::INVALID_LIST_POSITION, |i| i as u32))))
+        }
+        let (video, show) = add(self, &options, "Video", &export::VIDEOS, |e| e.video, |e, v| e.video = v);
+        shows.push(show);
+        shows.push(add(self, &options, "Audio", &export::AUDIOS, |e| e.audio, |e, v| e.audio = v).1);
+        let (detail, show) = add(self, &options, "Quality", &export::DETAILS, |e| e.detail, |e, v| e.detail = v);
+        shows.push(show);
+        shows.push(add(self, &options, "Resolution", &export::HEIGHTS, |e| e.height, |e, v| e.height = v).1);
+        shows.push(add(self, &options, "Frame Rate", &export::RATES, |e| e.fps, |e, v| e.fps = v).1);
+        shows.push(add(self, &options, "File Type", &export::FILES, |e| e.file, |e, v| e.file = v).1);
+
+        let keep = gtk::Button::builder().label("Save as Preset…").build();
+        let remove = gtk::Button::builder().label("Delete Preset").build();
+        let buttons = gtk::Box::builder().spacing(6).halign(gtk::Align::End).margin_top(9).build();
+        buttons.append(&remove);
+        buttons.append(&keep);
+        group.add(&buttons);
+        let me = self.clone();
+        keep.connect_clicked(move |_| me.keep_preset());
+        let me = self.clone();
+        remove.connect_clicked(move |_| {
+            let name = me.export.borrow().name.clone();
+            me.app.change(|s| s.exports.retain(|e| e.name != name));
+            me.export.borrow_mut().name.clear();
+            me.toast(&format!("The preset “{name}” is deleted"), None);
             me.changed();
         });
+
         let me = self.clone();
-        other.connect_value_notify(move |o| {
-            if o.is_visible() {
-                me.limit.set(Some(o.value() as u64));
-                me.explain();
+        preset.connect_selected_notify(move |r| {
+            if me.showing.get() {
+                return;
+            }
+            if let Some(p) = me.presets().get(r.selected() as usize) {
+                *me.export.borrow_mut() = p.clone();
+                me.changed();
             }
         });
         let me = self.clone();
+        let named: RefCell<Vec<String>> = RefCell::default();
         self.watch(move || {
-            let copy = me.edit.borrow().cut(false, None).can_copy();
+            let export = me.export.borrow().clone();
+            let presets = me.presets();
+            // The one that was chosen, unless something else was changed since
+            let fits = |p: &&Export| p.does_the_same(&export);
+            let found = presets.iter().position(|p| p.name == export.name && fits(&p)).or_else(|| presets.iter().position(|p| fits(&p)));
+            let mut names: Vec<String> = presets.iter().map(|p| p.name.clone()).collect();
+            if found.is_none() {
+                names.push("Custom".into());
+            }
+            if *named.borrow() != names {
+                preset.set_model(Some(&gtk::StringList::new(&names.iter().map(String::as_str).collect::<Vec<_>>())));
+                named.replace(names);
+            }
+            preset.set_selected(found.unwrap_or(presets.len()) as u32);
+            options.set_subtitle(&glib::markup_escape_text(&export.summary()));
+            size.set_value(export.size.into());
+            shows.iter().for_each(|f| f(&export));
+            // With a limit, that decides.
+            detail.set_sensitive(export.size == 0);
+            detail.set_subtitle(if export.size == 0 { "" } else { "As good as the size allows" });
+            let missing = me.works.borrow().as_ref().is_some_and(|w| !export.codecs(&me.info).iter().any(|c| w.contains(c)));
+            video.set_subtitle(if missing && export.video != Video::Same { "Not possible on this computer" } else { "" });
+            let own = found.is_some_and(|i| i >= export::presets().len());
+            keep.set_visible(found.is_none());
+            remove.set_visible(own);
+            buttons.set_visible(found.is_none() || own);
+            let copy = me.edit.borrow().cut(false, &export).copies(&me.info);
             how.set_sensitive(copy);
             how.set_subtitle(if copy { "" } else { "Exact, because of the changes" });
+        });
+        // Which formats this computer can make
+        let me = self.clone();
+        glib::spawn_future_local(async move {
+            if let Ok(works) = gio::spawn_blocking(export::available).await {
+                me.works.replace(Some(works));
+                me.changed();
+            }
         });
         group
     }
 
+    /// The presets that are always there, and then one's own
+    fn presets(&self) -> Vec<Export> {
+        export::presets().into_iter().chain(self.app.settings().exports).collect()
+    }
+
+    /// Changes something about the new file.
+    fn export(&self, f: impl FnOnce(&mut Export)) {
+        if self.showing.get() {
+            return;
+        }
+        f(&mut self.export.borrow_mut());
+        self.changed();
+    }
+
+    fn keep_preset(&self) {
+        // To change one of one's own, it gets the same name again.
+        let own = |name: &str| self.app.settings().exports.iter().any(|e| e.name == name);
+        let name = Some(self.export.borrow().name.clone()).filter(|n| own(n)).unwrap_or_default();
+        let me = self.clone();
+        ask_name(&self.window, "Save as Preset", "Save", &name, move |name| {
+            if export::presets().iter().any(|p| p.name == name) {
+                return me.toast("That name belongs to a preset that is always there", None);
+            }
+            let new = Export { name: name.clone(), ..me.export.borrow().clone() }.checked();
+            *me.export.borrow_mut() = new.clone();
+            me.app.change(|s| match s.exports.iter_mut().find(|e| e.name == new.name) {
+                Some(e) => *e = new,
+                None => s.exports.push(new),
+            });
+            me.changed();
+        });
+    }
+
     /// The new clip as it is now. `exact` only matters where there is a choice.
     fn wanted(&self) -> Cut {
-        self.edit.borrow().cut(self.exact.get(), self.limit.get().map(|mb| mb * 1_000_000))
+        self.edit.borrow().cut(self.exact.get(), &self.export.borrow())
     }
 
     /// Says what saving will do.
@@ -1014,24 +1166,12 @@ impl Editor {
         self.turn.set(self.turn.get() + 1);
         let cut = self.wanted();
         let start = cut.parts.first().map_or(0.0, |p| p.0);
-        self.save.set_sensitive(true);
-        if cut.limit.is_some() && !cut.fits_as_it_is(&self.info) {
-            return self.note.set_label(&match cut.fit(&self.info, 1.0) {
-                Ok(f) => {
-                    let sound = if cut.tracks.len() > 1 { ", with the tracks mixed into one" } else { "" };
-                    let (w, h) = cut.crop.map_or((self.info.width, self.info.height), |c| (c.width, c.height));
-                    let small = f.width.min(f.height) < (w.min(h) & !1).min(1080) || f.fps < self.info.fps.min(60.0);
-                    let hint = if small { " Keeping less makes it sharper." } else { "" };
-                    format!("MP4 with {} × {} pixels at {:.0} fps{sound}.{hint}", f.width, f.height, f.fps)
-                }
-                Err(e) => {
-                    self.save.set_sensitive(self.saving.get());
-                    format!("{e}.")
-                }
-            });
-        }
-        if cut.exact || !cut.can_copy() {
-            return self.note.set_label("The picture is encoded again, which takes a while.");
+        let about = self.about(&cut);
+        self.save.set_sensitive(about.is_ok() || self.saving.get());
+        match about {
+            Ok(None) => {}
+            Ok(Some(text)) => return self.note.set_label(&text),
+            Err(e) => return self.note.set_label(&format!("{e}.")),
         }
         const FAST: &str = "Done at once, without any loss of quality.";
         if start <= 0.0 {
@@ -1043,7 +1183,7 @@ impl Editor {
             if me.turn.get() != turn {
                 return;
             }
-            let (path, info) = (me.path.clone(), me.info.clone());
+            let (path, info) = (me.path(), me.info.clone());
             if let Ok(Ok(key)) = gio::spawn_blocking(move || cut::key_frame(&path, &info, at)).await {
                 if me.turn.get() == turn {
                     let early = at - key;
@@ -1053,6 +1193,125 @@ impl Editor {
         });
     }
 
+    /// What the new clip will be like. None: the same as the old one, only shorter
+    fn about(&self, cut: &Cut) -> Result<Option<String>, String> {
+        let info = &self.info;
+        let file = cut.extension(info, &self.path())?.to_uppercase();
+        if cut.copies(info) {
+            return Ok(None);
+        }
+        let codecs = cut.export.codecs(info);
+        // The first one that works, or that fits: that is how saving does it too.
+        let can: Vec<_> = codecs.iter().copied().filter(|c| *c == "vp9" || self.works.borrow().as_ref().is_none_or(|w| w.contains(c))).collect();
+        let Some(mut codec) = can.first().copied() else {
+            return Err(format!("This computer can’t make {}. FFmpeg has no encoder for it here", export::label(codecs[0])));
+        };
+        let (width, height, fps) = if cut.limit.is_some() {
+            let fits = can.iter().find_map(|c| cut.fit(info, c, 1.0).ok().map(|f| (*c, f)));
+            let (c, f) = fits.map_or_else(|| cut.fit(info, codec, 1.0).map(|f| (codec, f)), Ok)?;
+            codec = c;
+            (f.width, f.height, f.fps)
+        } else {
+            cut.picture(info)
+        };
+        let sound = match cut.tracks.first().and_then(|t| info.audio.get(t.index)) {
+            Some(a) => format!(" and {}", export::label(cut.export.sound(a, cut.limit.is_some()).0)),
+            None => String::new(),
+        };
+        let mixed = if cut.limit.is_some() && cut.tracks.len() > 1 { ", with the tracks mixed into one" } else { "" };
+        let (most_w, most_h, most_fps) = cut.picture(info);
+        let less = cut.limit.is_some() && (width.min(height) < most_w.min(most_h).min(1080) || fps < most_fps.min(60.0));
+        let hint = if less { " Keeping less makes it sharper." } else { " This takes a while." };
+        Ok(Some(format!("{file} with {}{sound}, {width} × {height} pixels at {fps:.0} fps{mixed}.{hint}", export::label(codec))))
+    }
+
+    fn path(&self) -> PathBuf {
+        self.path.borrow().clone()
+    }
+
+    /// The name of the clip at the top of the window. A click changes it.
+    fn title(&self) -> gtk::Stack {
+        let label = gtk::Label::builder().label(title(&self.path())).css_classes(["title"]).ellipsize(gtk::pango::EllipsizeMode::End).build();
+        let pencil = gtk::Image::builder().icon_name("document-edit-symbolic").css_classes(["dim-label"]).pixel_size(12).build();
+        let inside = gtk::Box::builder().spacing(6).build();
+        inside.append(&label);
+        inside.append(&pencil);
+        self.name.set_child(Some(&inside));
+        let entry = gtk::Entry::builder().max_length(100).width_chars(32).valign(gtk::Align::Center).build();
+        entry.update_property(&[gtk::accessible::Property::Label("Name of the Clip")]);
+        let stack = gtk::Stack::builder().hhomogeneous(false).valign(gtk::Align::Center).build();
+        stack.add_named(&self.name, Some("name"));
+        stack.add_named(&entry, Some("entry"));
+
+        let (me, s, e) = (self.clone(), stack.clone(), entry.clone());
+        self.name.connect_clicked(move |_| {
+            e.set_text(&title(&me.path()));
+            s.set_visible_child_name("entry");
+            e.grab_focus();
+        });
+        // Enter and clicking somewhere else keep the new name, Escape doesn't.
+        let (me, s, l) = (self.clone(), stack.clone(), label);
+        let done = Rc::new(move |new: Option<String>| {
+            if s.visible_child_name().as_deref() != Some("entry") {
+                return;
+            }
+            s.set_visible_child_name("name");
+            // Not on the name, where the space bar would start all over instead of playing
+            gtk::prelude::GtkWindowExt::set_focus(&me.window, None::<&gtk::Widget>);
+            let new = new.map(|n| n.trim().to_owned()).filter(|n| !n.is_empty() && *n != title(&me.path()));
+            if let Some(new) = new {
+                me.rename(&new);
+                l.set_label(&title(&me.path()));
+            }
+        });
+        let d = done.clone();
+        entry.connect_activate(move |e| d(Some(e.text().into())));
+        let keys = gtk::EventControllerKey::new();
+        let d = done.clone();
+        keys.connect_key_pressed(move |_, key, _, _| {
+            if key != gdk::Key::Escape {
+                return glib::Propagation::Proceed;
+            }
+            d(None);
+            glib::Propagation::Stop
+        });
+        entry.add_controller(keys);
+        // Most of the window doesn't take the focus when it is clicked.
+        let press = gtk::GestureClick::builder().button(0).propagation_phase(gtk::PropagationPhase::Capture).build();
+        let (d, e, window) = (done.clone(), entry.downgrade(), self.window.downgrade());
+        press.connect_pressed(move |_, _, x, y| {
+            let (Some(e), Some(w)) = (e.upgrade(), window.upgrade()) else { return };
+            if e.is_mapped() && !w.pick(x, y, gtk::PickFlags::DEFAULT).is_some_and(|p| p == e || p.is_ancestor(&e)) {
+                d(Some(e.text().into()));
+            }
+        });
+        self.window.add_controller(press);
+        let focus = gtk::EventControllerFocus::new();
+        let e = entry.downgrade();
+        focus.connect_leave(move |_| {
+            // Another window in front is no reason.
+            if let Some(e) = e.upgrade().filter(|e| e.root().and_downcast::<gtk::Window>().is_some_and(|w| w.is_active())) {
+                done(Some(e.text().into()));
+            }
+        });
+        entry.add_controller(focus);
+        stack
+    }
+
+    fn rename(&self, name: &str) {
+        match clips::rename(&self.path(), name) {
+            Ok(new) => {
+                self.window.set_title(Some(&title(&new)));
+                if let Some(t) = self.timeline() {
+                    t.moved(new.clone());
+                }
+                self.path.replace(new);
+                (self.saved)();
+            }
+            Err(e) => self.toast(&format!("The clip could not be renamed: {e}"), None),
+        }
+    }
+
     fn cancel(&self) {
         self.cancelled.set(true);
         if let Some(p) = self.process.borrow().as_ref() {
@@ -1060,9 +1319,10 @@ impl Editor {
         }
     }
 
-    fn export(&self) {
+    fn save(&self) {
         self.pause();
         self.saving.set(true);
+        self.name.set_sensitive(false);
         self.cancelled.set(false);
         self.save.set_label("Cancel");
         self.save.remove_css_class("suggested-action");
@@ -1072,13 +1332,14 @@ impl Editor {
         glib::spawn_future_local(async move {
             let result = me.cut().await;
             me.saving.set(false);
+            me.name.set_sensitive(true);
             me.process.replace(None);
             me.save.set_label("Save as New Clip");
             me.save.add_css_class("suggested-action");
             me.progress.set_visible(false);
             match result {
                 Ok(path) => {
-                    me.toast(&format!("Saved “{}”", path.file_stem().unwrap_or_default().to_string_lossy().replace('_', " ")), Some(path));
+                    me.toast(&format!("Saved “{}”", title(&path)), Some(path));
                     (me.saved)();
                 }
                 Err(_) if me.cancelled.get() => me.toast("Cancelled", None),
@@ -1089,17 +1350,25 @@ impl Editor {
 
     async fn cut(&self) -> Result<PathBuf, String> {
         let mut cut = self.wanted();
-        let copied = !cut.exact && cut.can_copy() && (cut.limit.is_none() || cut.fits_as_it_is(&self.info));
+        let copied = cut.copies(&self.info);
         if let Some(first) = cut.parts.first_mut().filter(|_| copied) {
-            let (path, info, at) = (self.path.clone(), self.info.clone(), first.0);
+            let (path, info, at) = (self.path(), self.info.clone(), first.0);
             first.0 = gio::spawn_blocking(move || cut::key_frame(&path, &info, at)).await.map_err(|_| "stopped")??;
         }
         std::fs::create_dir_all(&self.folder).map_err(|e| e.to_string())?;
-        let (to, hidden) = clips::cut_names(&self.path, &self.folder, cut.limit.is_some());
+        let path = self.path();
+        let (to, hidden) = clips::cut_names(&path, &self.folder, &cut.extension(&self.info, &path)?);
         let mut result = Err(String::new());
         // The size of a small one only shows at the end. If it is too large, the next try aims lower.
-        for room in [1.0, 0.85, 0.7] {
-            let ways = cut.ways(&self.path, &self.info, &hidden, room)?;
+        let mut room = 1.0;
+        for _ in 0..4 {
+            let ways = match cut.ways(&path, &self.info, &hidden, room) {
+                Ok(w) => w,
+                Err(e) => {
+                    result = Err(e);
+                    break;
+                }
+            };
             for way in ways {
                 result = self.ffmpeg(&way, cut.length()).await;
                 if result.is_ok() || self.cancelled.get() {
@@ -1107,9 +1376,8 @@ impl Editor {
                 }
             }
             let size = std::fs::metadata(&hidden).map_or(0, |m| m.len());
-            if result.is_err() || cut.limit.is_none_or(|l| size <= l) {
-                break;
-            }
+            let Some(less) = cut.less(room, size).filter(|_| result.is_ok()) else { break };
+            room = less;
             result = Err("It stayed larger than that. Keep less of it".into());
         }
         let result = result.and_then(|()| std::fs::rename(&hidden, &to).map_err(|e| e.to_string()));
