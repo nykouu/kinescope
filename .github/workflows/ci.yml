@@ -11,31 +11,37 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
-    container: docker.io/library/ubuntu:24.04
     steps:
-      - run: apt-get update && apt-get install -y --no-install-recommends git ca-certificates
       - uses: actions/checkout@v7
-      - name: Install build dependencies
+      # In an Ubuntu 24.04 container, from whichever registry answers (see
+      # packaging/ci/in-image.sh). One command a line: sh -e doesn't stop at
+      # a failure on the left of &&.
+      - name: Formatting, Clippy, tests, and the data files
         run: |
-          packaging/deb/build.sh deps
-          apt-get install -y --no-install-recommends dbus python3-dbus python3-gi procps ffmpeg
-      - name: Install Rust
-        run: curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --component clippy,rustfmt
-      - name: Formatting
-        run: . "$HOME/.cargo/env" && cargo fmt --check
-      - name: Clippy
-        run: . "$HOME/.cargo/env" && cargo clippy --locked --workspace --all-targets -- -D warnings
-      - name: Tests
-        run: . "$HOME/.cargo/env" && cargo test --locked --workspace
-      - name: Service
-        run: . "$HOME/.cargo/env" && cargo build --locked --workspace && tests/service.py
-      - name: The Flatpak's list of crates matches Cargo.lock
-        run: |
-          git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          python3 packaging/flatpak/cargo-sources.py
-          git diff --exit-code packaging/flatpak/cargo-sources.json
-      - name: Validate desktop entry and AppStream data
-        run: |
-          desktop-file-validate data/io.github.nykouu.Kinescope.desktop
-          appstreamcli validate --no-net data/io.github.nykouu.Kinescope.metainfo.xml
-          packaging/check-version.sh "$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
+          packaging/ci/in-image.sh ubuntu:24.04 '
+            apt-get update
+            apt-get install -y --no-install-recommends git ca-certificates
+            echo "== Install build dependencies"
+            packaging/deb/build.sh deps
+            apt-get install -y --no-install-recommends dbus python3-dbus python3-gi procps ffmpeg
+            echo "== Install Rust"
+            curl -fsSL -o /tmp/rustup.sh https://sh.rustup.rs
+            sh /tmp/rustup.sh -y --profile minimal --component clippy,rustfmt
+            . "$HOME/.cargo/env"
+            echo "== Formatting"
+            cargo fmt --check
+            echo "== Clippy"
+            cargo clippy --locked --workspace --all-targets -- -D warnings
+            echo "== Tests"
+            cargo test --locked --workspace
+            echo "== Service"
+            cargo build --locked --workspace
+            tests/service.py
+            echo "== The Flatpak list of crates matches Cargo.lock"
+            python3 packaging/flatpak/cargo-sources.py
+            git diff --exit-code packaging/flatpak/cargo-sources.json
+            echo "== Validate desktop entry and AppStream data"
+            desktop-file-validate data/io.github.nykouu.Kinescope.desktop
+            appstreamcli validate --no-net data/io.github.nykouu.Kinescope.metainfo.xml
+            packaging/check-version.sh "$(sed -n "s/^version = \"\(.*\)\"/\1/p" Cargo.toml | head -n1)"
+          '

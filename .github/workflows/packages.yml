@@ -11,6 +11,12 @@
 # The recording engine is built against the system's FFmpeg, and each release
 # of a system has another one. That is why there are more packages here than
 # in the other projects, where one fits newer systems too.
+# These run in containers that packaging/ci/in-image.sh starts, not with
+# container:, which knows one registry and tries it once. The script asks
+# several, because Docker Hub and Amazon's mirror have both refused GitHub's
+# runners. Only the Flatpak job still depends on one (ghcr.io).
+# In its commands every line is one command: sh -e doesn't stop at a failure
+# on the left of &&.
 # release.yml calls this for a tag; run it by hand from the Actions tab, or
 # push a change to packaging/ or the build, to try a change without
 # releasing. GTK 4.12 and libadwaita 1.5 are the floor.
@@ -62,14 +68,15 @@ jobs:
 
   arch:
     runs-on: ubuntu-latest
-    container: ghcr.io/archlinux/archlinux:latest
     steps:
-      - run: pacman -Syu --noconfirm --needed git
       - uses: actions/checkout@v7
-      - name: Install build dependencies
-        run: packaging/arch/build.sh deps
       - name: Build the Arch package
-        run: packaging/arch/build.sh out
+        run: |
+          packaging/ci/in-image.sh archlinux '
+            pacman -Syu --noconfirm --needed git
+            packaging/arch/build.sh deps
+            packaging/arch/build.sh out
+          '
       - uses: actions/upload-artifact@v7
         with: { name: arch, path: out/* }
 
@@ -78,21 +85,21 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: ubuntu24.04, image: 'docker.io/library/ubuntu:24.04' }
-          - { name: ubuntu26.04, image: 'docker.io/library/ubuntu:26.04' }
-          - { name: debian13, image: 'docker.io/library/debian:trixie' }
-    name: deb (${{ matrix.name }})
+          - { name: ubuntu24.04, system: 'ubuntu:24.04' }
+          - { name: ubuntu26.04, system: 'ubuntu:26.04' }
+          - { name: debian13, system: 'debian:trixie' }
+    name: deb (${{ matrix.system }})
     runs-on: ubuntu-latest
-    container: ${{ matrix.image }}
     steps:
-      - run: apt-get update && apt-get install -y --no-install-recommends git ca-certificates
       - uses: actions/checkout@v7
-      - name: Install build dependencies
-        run: packaging/deb/build.sh deps
       - name: Build the .deb
         run: |
-          git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          packaging/deb/build.sh out
+          packaging/ci/in-image.sh '${{ matrix.system }}' '
+            apt-get update
+            apt-get install -y --no-install-recommends git ca-certificates
+            packaging/deb/build.sh deps
+            packaging/deb/build.sh out
+          '
       - uses: actions/upload-artifact@v7
         with: { name: '${{ matrix.name }}', path: out/* }
 
@@ -101,33 +108,37 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: fedora43, image: 'registry.fedoraproject.org/fedora:43' }
-          - { name: fedora44, image: 'registry.fedoraproject.org/fedora:44' }
-          - { name: fedora45, image: 'registry.fedoraproject.org/fedora:45' }
-          - { name: opensuse, image: 'registry.opensuse.org/opensuse/tumbleweed:latest' }
+          - { name: fedora43, system: 'fedora:43' }
+          - { name: fedora44, system: 'fedora:44' }
+          - { name: fedora45, system: 'fedora:45' }
+          - { name: opensuse, system: 'opensuse-tumbleweed' }
+    name: rpm (${{ matrix.system }})
     runs-on: ubuntu-latest
-    container: ${{ matrix.image }}
     steps:
-      # openSUSE's download server often times out; it recovers in minutes.
-      - run: |
-          for try in 1 2 3 4 5 6; do
-            if command -v dnf; then
-              dnf install -y git xz curl && exit 0
-            else
-              zypper --non-interactive refresh && zypper --non-interactive install git tar gzip xz curl && exit 0
-            fi
-            echo "try $try failed; waiting"
-            sleep 90
-          done
-          exit 1
       - uses: actions/checkout@v7
-      - name: Install build dependencies
-        run: packaging/rpm/build.sh deps
+      # openSUSE's download server often times out; it recovers in minutes.
       - name: Build the .rpm
-        run: packaging/rpm/build.sh out
+        run: |
+          packaging/ci/in-image.sh '${{ matrix.system }}' '
+            ready=
+            for try in 1 2 3 4 5 6; do
+              if command -v dnf; then
+                dnf install -y git xz curl && ready=1
+              else
+                zypper --non-interactive refresh && zypper --non-interactive install git tar gzip xz curl && ready=1
+              fi
+              [ -z "$ready" ] || break
+              echo "try $try failed; waiting"
+              sleep 90
+            done
+            [ -n "$ready" ]
+            packaging/rpm/build.sh deps
+            packaging/rpm/build.sh out
+          '
       - uses: actions/upload-artifact@v7
         with: { name: '${{ matrix.name }}', path: out/* }
 
+  # (stays in a job container: it needs --privileged and volumes)
   flatpak:
     needs: meta
     strategy:
@@ -183,21 +194,21 @@ jobs:
 
   appimage:
     runs-on: ubuntu-latest
-    container: ghcr.io/archlinux/archlinux:latest
     steps:
-      - name: Install build dependencies
-        run: |
-          pacman -Syu --noconfirm --needed base-devel git cargo wget patchelf strace xorg-server-xvfb \
-            curl meson gtk4 libadwaita gtk4-layer-shell ffmpeg gstreamer gst-plugins-base gst-plugins-good gst-libav \
-            libx11 libxcomposite libxrandr libxfixes libxdamage libpulse libva libdrm libcap libglvnd mesa wayland \
-            dbus pipewire vulkan-headers vulkan-icd-loader hicolor-icon-theme
       - uses: actions/checkout@v7
       - name: Build the AppImage (glibc bundled, see packaging/appimage/build.sh)
         # The tools' download script asks GitHub's API which packages to
         # fetch; without a token the shared runners' allowance runs out.
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: packaging/appimage/build.sh "$PWD/out"
+        # (GitHub puts the token into the command, and hides it in the log)
+        run: |
+          packaging/ci/in-image.sh archlinux '
+            pacman -Syu --noconfirm --needed base-devel git cargo wget patchelf strace xorg-server-xvfb \
+              curl meson gtk4 libadwaita gtk4-layer-shell ffmpeg gstreamer gst-plugins-base gst-plugins-good gst-libav \
+              libx11 libxcomposite libxrandr libxfixes libxdamage libpulse libva libdrm libcap libglvnd mesa wayland \
+              dbus pipewire vulkan-headers vulkan-icd-loader hicolor-icon-theme
+            export GITHUB_TOKEN="${{ github.token }}"
+            packaging/appimage/build.sh "$PWD/out"
+          '
       - uses: actions/upload-artifact@v7
         with: { name: appimage, path: out/*.AppImage }
 
@@ -206,30 +217,34 @@ jobs:
   appimage-old-system:
     needs: appimage
     runs-on: ubuntu-latest
-    container: docker.io/library/ubuntu:22.04
     steps:
+      - uses: actions/checkout@v7
+        with: { sparse-checkout: packaging/ci }
       - uses: actions/download-artifact@v8
         with: { name: appimage, path: dist }
-      - name: Install a virtual display
-        run: apt-get update && apt-get install -y --no-install-recommends xvfb xauth dbus
       - name: Kinescope and its service start on Ubuntu 22.04
         run: |
-          chmod +x dist/*.AppImage
-          export APPIMAGE_EXTRACT_AND_RUN=1
-          export HOME=$(mktemp -d)
-          image=$(realpath dist/*.AppImage)
-          # (it refuses to run as root)
-          HOME=/tmp setpriv --reuid=65534 --regid=65534 --clear-groups "$image" gpu-screen-recorder --version
-          "$image" ffmpeg -version | head -n 1
-          code=0
-          # Once the window is open, its service must answer.
-          (sleep 12; cat bus; DBUS_SESSION_BUS_ADDRESS=$(cat bus) "$image" kinescope-cli status > status 2>&1) &
-          timeout 25 xvfb-run -a dbus-run-session -- sh -c 'echo "$DBUS_SESSION_BUS_ADDRESS" > bus; exec "$0"' "$image" > log 2>&1 || code=$?
-          cat log
-          # Still running when the timeout stopped it (124) means it started.
-          [ "$code" = 124 ]
-          cat status
-          grep Recording status
+          packaging/ci/in-image.sh ubuntu:22.04 '
+            # A virtual display
+            apt-get update
+            apt-get install -y --no-install-recommends xvfb xauth dbus
+            chmod +x dist/*.AppImage
+            export APPIMAGE_EXTRACT_AND_RUN=1
+            export HOME=$(mktemp -d)
+            image=$(realpath dist/*.AppImage)
+            # (it refuses to run as root)
+            HOME=/tmp setpriv --reuid=65534 --regid=65534 --clear-groups "$image" gpu-screen-recorder --version
+            "$image" ffmpeg -version | head -n 1
+            code=0
+            # Once the window is open, its service must answer.
+            (sleep 12; cat bus; DBUS_SESSION_BUS_ADDRESS=$(cat bus) "$image" kinescope-cli status > status 2>&1) &
+            timeout 25 xvfb-run -a dbus-run-session -- sh -c "echo \"\$DBUS_SESSION_BUS_ADDRESS\" > bus; exec \"\$0\"" "$image" > log 2>&1 || code=$?
+            cat log
+            # Still running when the timeout stopped it (124) means it started.
+            [ "$code" = 124 ]
+            cat status
+            grep Recording status
+          '
 
   install:
     needs: [arch, deb, rpm]
@@ -237,21 +252,20 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { artifact: arch, image: 'ghcr.io/archlinux/archlinux:latest' }
-          - { artifact: ubuntu24.04, image: 'docker.io/library/ubuntu:24.04' }
-          - { artifact: ubuntu26.04, image: 'docker.io/library/ubuntu:26.04' }
-          - { artifact: debian13, image: 'docker.io/library/debian:trixie' }
-          - { artifact: fedora43, image: 'registry.fedoraproject.org/fedora:43' }
-          - { artifact: fedora44, image: 'registry.fedoraproject.org/fedora:44' }
-          - { artifact: fedora45, image: 'registry.fedoraproject.org/fedora:45' }
-          - { artifact: opensuse, image: 'registry.opensuse.org/opensuse/tumbleweed:latest' }
-    name: install (${{ matrix.image }})
+          - { artifact: arch, system: 'archlinux' }
+          - { artifact: ubuntu24.04, system: 'ubuntu:24.04' }
+          - { artifact: ubuntu26.04, system: 'ubuntu:26.04' }
+          - { artifact: debian13, system: 'debian:trixie' }
+          - { artifact: fedora43, system: 'fedora:43' }
+          - { artifact: fedora44, system: 'fedora:44' }
+          - { artifact: fedora45, system: 'fedora:45' }
+          - { artifact: opensuse, system: 'opensuse-tumbleweed' }
+    name: install (${{ matrix.system }})
     runs-on: ubuntu-latest
-    container: ${{ matrix.image }}
     steps:
       - uses: actions/checkout@v7
         with: { sparse-checkout: packaging/ci }
       - uses: actions/download-artifact@v8
         with: { name: '${{ matrix.artifact }}', path: dist }
       - name: Install and run
-        run: sh packaging/ci/install-test.sh dist
+        run: packaging/ci/in-image.sh '${{ matrix.system }}' 'sh packaging/ci/install-test.sh dist'
