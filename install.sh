@@ -50,6 +50,8 @@ done
 for icon in "$HERE"/data/icons/symbolic/*.svg; do
     install -D -m 0644 "$icon" "$SHARE/icons/hicolor/symbolic/apps/$(basename "$icon")"
 done
+# What finds the person in the camera's picture is by Google.
+install -D -m 0644 "$HERE/crates/service/model/LICENSE" "$LIB/kinescope/person-model.LICENSE"
 if [ $ENGINE = 1 ]; then
     install -D -m 0755 "$HERE/target/engine/gpu-screen-recorder" "$LIB/kinescope/gpu-screen-recorder"
     install -D -m 0755 "$HERE/target/engine/gsr-kms-server" "$LIB/kinescope/gsr-kms-server"

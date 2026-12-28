@@ -13,6 +13,11 @@
   <url type="homepage">https://github.com/nykouu/kinescope</url>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.2.0" date="2026-12-28">
+      <description>
+        <p>A webcam on top of the screen, with or without its background, zoom in the editor, and sound in the editor on PipeWire</p>
+      </description>
+    </release>
     <release version="0.1.0" date="2026-12-27">
       <description>
         <p>First public release: recording, instant replay, streaming, screenshots, a gallery and an editor</p>

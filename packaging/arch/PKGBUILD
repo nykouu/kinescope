@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Maintainer: nykouu <nykouu@users.noreply.github.com>
 pkgname=kinescope
-pkgver=0.1.0
+pkgver=0.2.0
 pkgrel=1
 pkgdesc="Record the screen and save replays"
 arch=('x86_64' 'aarch64')
 url="https://github.com/nykouu/kinescope"
-license=('GPL-3.0-or-later' 'GPL-3.0-only')
+license=('GPL-3.0-or-later' 'GPL-3.0-only' 'Apache-2.0')
 depends=('gtk4>=4.12' 'libadwaita>=1.5' 'gtk4-layer-shell' 'ffmpeg' 'gst-plugins-good' 'gst-plugins-bad' 'gst-libav' 'hicolor-icon-theme'
          'libx11' 'libxcomposite' 'libxrandr' 'libxfixes' 'libxdamage' 'libpulse' 'libva' 'libdrm' 'libcap' 'libglvnd'
          'wayland' 'dbus' 'pipewire' 'vulkan-icd-loader')
