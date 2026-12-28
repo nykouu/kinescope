@@ -53,6 +53,7 @@ assets = [
     ["../../target/engine/gpu-screen-recorder", "usr/lib/kinescope/", "755"],
     ["../../target/engine/gsr-kms-server", "usr/lib/kinescope/", "755"],
     ["../../target/engine/gpu-screen-recorder.LICENSE", "usr/lib/kinescope/", "644"],
+    ["../../crates/service/model/LICENSE", "usr/lib/kinescope/person-model.LICENSE", "644"],
     ["../../target/io.github.nykouu.Kinescope.Service.service", "usr/share/dbus-1/services/", "644"],
     ["../../data/io.github.nykouu.Kinescope.desktop", "usr/share/applications/", "644"],
     ["../../data/io.github.nykouu.Kinescope.metainfo.xml", "usr/share/metainfo/", "644"],
