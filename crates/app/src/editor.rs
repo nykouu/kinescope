@@ -2,6 +2,7 @@
 
 use crate::app::App;
 use crate::crop;
+use crate::files;
 use crate::gallery_page::clock;
 use crate::shortcuts;
 use crate::timeline::{self, Happened, Place, Timeline};
@@ -506,7 +507,7 @@ impl Editor {
             toast.set_button_label(Some("Show in Files"));
             let w = self.window.downgrade();
             toast.connect_button_clicked(move |_| {
-                gtk::FileLauncher::new(Some(&gio::File::for_path(&path))).open_containing_folder(w.upgrade().as_ref(), gio::Cancellable::NONE, |_| {});
+                files::show(&path, w.upgrade().as_ref());
             });
         }
         self.toasts.add_toast(toast);
@@ -891,7 +892,7 @@ impl Editor {
                     e.tracks.insert(to, track);
                 });
             }
-            Asked::Remove(_) => {}
+            Asked::Remove(_) | Asked::Apps(_) => {}
         });
         let more = group("");
         let mix = adw::SwitchRow::builder().title("Mix Into One Track").subtitle("For places that only play the first one").build();
@@ -916,7 +917,7 @@ impl Editor {
                 let codec = me.info.audio[t.index].codec.to_uppercase();
                 let codec = codec.replace("PCM_S24LE", "PCM 24-bit").replace("PCM_S16LE", "PCM 16-bit").replace("AC3", "AC-3").replace("OPUS", "Opus");
                 let about = if t.on && !(several && edit.mix) { format!("Track {number} · {codec}") } else { codec };
-                Item { name: t.name.clone(), about, on: t.on, volume: Some(t.volume) }
+                Item { name: t.name.clone(), about, on: t.on, volume: Some(t.volume), apps: false }
             });
             tracks.show(items.collect());
         });

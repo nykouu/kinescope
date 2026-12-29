@@ -2,6 +2,7 @@
 
 use crate::app::App;
 use crate::editor;
+use crate::files;
 use crate::tracks::ask_name;
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
@@ -449,12 +450,7 @@ impl Gallery {
             };
             add("open", Rc::new(|me, c| me.open(c)));
             add("play", Rc::new(|me, c| me.launch(c)));
-            add(
-                "show",
-                Rc::new(|me, c| {
-                    gtk::FileLauncher::new(Some(&gio::File::for_path(&c.path))).open_containing_folder(Some(&me.app.window), gio::Cancellable::NONE, |_| {})
-                }),
-            );
+            add("show", Rc::new(|me, c| files::show(&c.path, Some(&me.app.window))));
             add(
                 "rename",
                 Rc::new(|me, c| {

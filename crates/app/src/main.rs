@@ -6,6 +6,7 @@ mod camera_page;
 mod client;
 mod crop;
 mod editor;
+mod files;
 mod folders;
 mod format_page;
 mod gallery_page;

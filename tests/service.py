@@ -468,7 +468,8 @@ def notifications():
     path = pathlib.Path(cli("record", "stop").removeprefix("Saved "))
     wait(lambda: f"notify Recording Saved: {path.name}" in happened(), "it is shown")
     on_desktop("/org/freedesktop/Notifications", "Click")
-    wait(lambda: f"show file://{str(path).replace(' ', '%20')}" in happened(), "a click shows the file")
+    wait(lambda: f"open {path.parent}\n" in happened(), "a click opens the folder in the default file manager")
+    assert "wrong file manager" not in happened()
     # A window that is gone cannot be in front, whatever it said last.
     ask("io.github.nykouu.Kinescope.Service1.SetWatched", "boolean:true")
     cli("record", "start"), cli("record", "stop")

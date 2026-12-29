@@ -89,9 +89,9 @@ pub fn presets() -> Vec<Export> {
     let discord = |name: &str, size| Export { name: name.into(), size, video: Video::Best, audio: Audio::Opus, file: File::Mp4, ..Default::default() };
     vec![
         Export { name: "Like the Clip".into(), ..Default::default() },
-        discord("Discord, 20 MB", 20),
-        discord("Discord Nitro Basic, 50 MB", 50),
-        discord("Discord Nitro, 500 MB", 500),
+        discord("20 MB (Discord)", 20),
+        discord("50 MB (Discord Nitro Basic)", 50),
+        discord("500 MB (Discord Nitro)", 500),
     ]
 }
 

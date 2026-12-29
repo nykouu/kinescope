@@ -27,7 +27,6 @@ finish-args:
   # Tray icon, notifications and Show in Files
   - --talk-name=org.kde.StatusNotifierWatcher
   - --talk-name=org.freedesktop.Notifications
-  - --talk-name=org.freedesktop.FileManager1
   # Goes on after the computer was asleep
   - --system-talk-name=org.freedesktop.login1
 

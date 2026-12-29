@@ -49,7 +49,12 @@ impl Notifier {
                 let Ok(a) = signal.args() else { continue };
                 let clip = n.clips.lock().unwrap().remove(&a.id);
                 if let Some(clip) = clip {
-                    let _ = n.show_in_files(&clip).await;
+                    let n = n.clone();
+                    tokio::spawn(async move {
+                        if let Err(e) = n.show_in_files(&clip).await {
+                            eprintln!("The folder could not be opened: {e}");
+                        }
+                    });
                 }
             }
         });
@@ -76,15 +81,18 @@ impl Notifier {
         }
     }
 
-    async fn show_in_files(&self, clip: &std::path::Path) -> zbus::Result<()> {
-        let uri = format!("file://{}", kinescope_core::names::percent(clip));
+    /// Opens the folder in the default file manager. Asking for the clip itself would go to whichever program answers
+    /// for all file managers, and that is often Dolphin's background process.
+    async fn show_in_files(&self, clip: &std::path::Path) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let folder = std::fs::File::open(clip.parent().ok_or("no folder")?)?;
+        let options: HashMap<&str, Value<'_>> = HashMap::new();
         self.bus
             .call_method(
-                Some("org.freedesktop.FileManager1"),
-                "/org/freedesktop/FileManager1",
-                Some("org.freedesktop.FileManager1"),
-                "ShowItems",
-                &(vec![uri], ""),
+                Some("org.freedesktop.portal.Desktop"),
+                "/org/freedesktop/portal/desktop",
+                Some("org.freedesktop.portal.OpenURI"),
+                "OpenFile",
+                &("", zbus::zvariant::Fd::from(&folder), options),
             )
             .await?;
         Ok(())

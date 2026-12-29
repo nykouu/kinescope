@@ -96,6 +96,9 @@ overlay, and a right click a menu.
 
 `kinescope-cli login on` starts the service at login, so replay is always there.
 
+An audio track can hold everything that is heard, a microphone, one app, or everything except for
+the apps that are ticked. *Choose Apps* in a track's menu changes them later.
+
 Short sounds tell when a recording starts or stops and when a replay is saved. The start of a
 recording is heard before it begins, about 0.3 seconds, so that it isn't in the file. The other
 sounds are part of the desktop's sound like any other, so they are in a replay or stream that runs

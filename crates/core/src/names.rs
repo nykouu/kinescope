@@ -36,21 +36,9 @@ pub fn free(path: &Path) -> PathBuf {
     std::iter::once(path.to_owned()).chain(numbered).find(|p| !p.exists()).expect("some number is free")
 }
 
-/// A path as part of a file:// address
-pub fn percent(path: &Path) -> String {
-    use std::os::unix::ffi::OsStrExt;
-    let plain = |b: &u8| b.is_ascii_alphanumeric() || b"/-._~".contains(b);
-    path.as_os_str().as_bytes().iter().map(|b| if plain(b) { (*b as char).to_string() } else { format!("%{b:02X}") }).collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn addresses() {
-        assert_eq!(percent(Path::new("/v/Vídeo 1.mp4")), "/v/V%C3%ADdeo%201.mp4");
-    }
 
     use chrono::TimeZone;
 

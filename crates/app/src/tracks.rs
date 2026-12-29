@@ -12,6 +12,8 @@ pub struct Item {
     pub on: bool,
     /// In percent. None: it can't be changed here
     pub volume: Option<u32>,
+    /// Whether the apps it leaves out can be chosen
+    pub apps: bool,
 }
 
 pub enum Edit {
@@ -20,6 +22,7 @@ pub enum Edit {
     Move(usize, usize),
     Rename(usize, String),
     Remove(usize),
+    Apps(usize),
 }
 
 type Volume = Option<(gtk::MenuButton, gtk::Scale)>;
@@ -47,7 +50,7 @@ impl Tracks {
 
     pub fn show(&self, items: Vec<Item>) {
         // After a flick of a switch the rows stay, so the focus does too.
-        let same = self.items.borrow().len() == items.len() && self.items.borrow().iter().zip(&items).all(|(a, b)| a.name == b.name);
+        let same = self.items.borrow().len() == items.len() && self.items.borrow().iter().zip(&items).all(|(a, b)| a.name == b.name && a.apps == b.apps);
         self.showing.set(true);
         if !same {
             self.rows.borrow_mut().drain(..).for_each(|r| self.group.remove(&r));
@@ -81,6 +84,9 @@ impl Tracks {
 
         let menu = gio::Menu::new();
         menu.append(Some("Rename…"), Some("track.rename"));
+        if item.apps {
+            menu.append(Some("Choose Apps…"), Some("track.apps"));
+        }
         let order = gio::Menu::new();
         order.append(Some("Move Up"), Some("track.up"));
         order.append(Some("Move Down"), Some("track.down"));
@@ -130,6 +136,8 @@ impl Tracks {
         action("down", i + 1 < count, Rc::new(move || g(i, i + 1)));
         let me = self.clone();
         action("remove", self.removable, Rc::new(move || (me.changed)(Edit::Remove(i))));
+        let me = self.clone();
+        action("apps", item.apps, Rc::new(move || (me.changed)(Edit::Apps(i))));
         row.insert_action_group("track", Some(&actions));
 
         let drag = gtk::DragSource::builder().actions(gdk::DragAction::MOVE).build();

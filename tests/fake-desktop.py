@@ -86,6 +86,13 @@ class Desktop(dbus.service.Object):
     def GetAll(self, interface):
         return {"version": self.Get(interface, "version")}
 
+    @dbus.service.method("org.freedesktop.portal.OpenURI", in_signature="sha{sv}", out_signature="o")
+    def OpenFile(self, parent, file, options):
+        fd = file.take()
+        note(f"open {os.readlink(f'/proc/self/fd/{fd}')}")
+        os.close(fd)
+        return dbus.ObjectPath(f"{DESKTOP}/request/x/y")
+
     @dbus.service.signal(G, signature="osta{sv}")
     def Activated(self, session, id, time, options):
         pass
@@ -132,9 +139,11 @@ class Tray(dbus.service.Object):
 
 
 class Files(dbus.service.Object):
+    """Answers for all file managers, although it isn't the default one."""
+
     @dbus.service.method(F, in_signature="ass")
     def ShowItems(self, uris, startup):
-        note(f"show {uris[0]}")
+        note(f"wrong file manager: {uris[0]}")
 
 
 DBusGMainLoop(set_as_default=True)
