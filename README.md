@@ -130,7 +130,9 @@ has a lane for the picture and one with a waveform for each audio track:
 - The mouse wheel, pinching or a double click zoom the preview, and dragging moves it. That
   is only for looking and changes nothing about the clip.
 
-The preview leaves out what is cut and plays what will be heard.
+The preview leaves out what is cut and plays what will be heard. If a clip is too much for this
+computer to play smoothly, the editor makes a lighter copy in the background and goes on with
+that. The copy is only for looking and is removed when the editor closes.
 
 *Fast* copies the picture as it is, so it can only start at a key frame, usually up to two
 seconds earlier. *Exact* encodes it again, on an NVIDIA card if there is one, and so do

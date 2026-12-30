@@ -583,6 +583,34 @@ pub fn listen(from: &Path, tracks: &[Voice], to: &Path) -> Vec<OsString> {
     a
 }
 
+/// Makes a copy that is easy to play, for looking at a clip that is too much for this computer. Several ways, best first
+pub fn lighter(from: &Path, info: &Info, to: &Path) -> Vec<Vec<OsString>> {
+    const MOST: f64 = 1920.0 * 1080.0;
+    const ENCODERS: [&[&str]; 3] = [
+        &["h264_nvenc", "-preset", "p2", "-rc", "vbr", "-cq", "23", "-b:v", "0", "-bf", "0"],
+        &["libx264", "-preset", "ultrafast", "-tune", "fastdecode", "-crf", "20"],
+        &["libopenh264", "-b:v", "14M"],
+    ];
+    let (w, h) = (f64::from(info.width.max(1)), f64::from(info.height.max(1)));
+    let less = (MOST / (w * h)).sqrt().min(1.0);
+    let even = |x: f64| ((x * less / 2.0).round() as u32 * 2).max(2);
+    let scale = format!("scale={}:{},", even(w), even(h));
+    let plain = format!("{scale}format=yuv420p");
+    let filters = if info.hdr { vec![format!("{scale}{TONES}"), plain] } else { vec![plain] };
+    let one = |filter: &str, encoder: &[&str]| {
+        // Decoding on the graphics card, if it can
+        let mut a = strings(&["-v", "error", "-nostdin", "-y", "-hwaccel", "auto", "-i"]);
+        a.push(file(from));
+        a.extend(strings(&["-map", "0:v:0", "-map", "0:a:0?", "-vf", filter, "-fps_mode", "passthrough", "-c:v"]));
+        a.extend(strings(encoder));
+        // Many key frames, for quick jumps
+        a.extend(strings(&["-g", "30", "-c:a", "copy", "-f", "matroska"]));
+        a.push(file(to));
+        a
+    };
+    filters.iter().flat_map(|f| ENCODERS.iter().map(move |e| (f, e))).map(|(f, e)| one(f, e)).collect()
+}
+
 /// How loud a track is over time, from 0 to 1. `go_on` is asked now and then.
 pub fn waveform(path: &Path, track: usize, seconds: f64, count: usize, go_on: impl Fn() -> bool) -> Vec<f32> {
     const RATE: f64 = 8000.0;

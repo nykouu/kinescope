@@ -154,6 +154,30 @@ fn cuts() {
 }
 
 #[test]
+fn lighter_copy() {
+    let dir = std::env::temp_dir().join(format!("kinescope-lighter-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let Some(from) = sample(&dir, "a.mp4", "libx264", "aac") else { return eprintln!("FFmpeg is missing") };
+    let info = clips::info(&from).unwrap();
+    let to = dir.join("light.mkv");
+    let make = |i: &Info| {
+        let done = cut::lighter(&from, i, &to).iter().any(|a| Command::new("ffmpeg").args(a).status().unwrap().success());
+        assert!(done);
+        clips::info(&to).unwrap()
+    };
+    let same = make(&info);
+    assert_eq!((same.width, same.height, same.video.as_str(), same.audio.len()), (info.width, info.height, "h264", 1));
+    near(same.seconds, info.seconds, 0.1);
+    near(same.fps, info.fps, 0.5);
+    // Large ones get smaller, in the same shape.
+    let mut large = info.clone();
+    (large.width, large.height) = (5120, 1440);
+    let large = make(&large);
+    assert_eq!((large.width, large.height), (2716, 764));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn other_formats() {
     let dir = std::env::temp_dir().join(format!("kinescope-formats-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();

@@ -46,6 +46,17 @@ struct State {
     /// Where to go once the jump that is under way is over
     next: Cell<Option<f64>>,
     position: Cell<f64>,
+    /// The player says only now and then where it is: what it said last, and when.
+    clock: Cell<(i64, Instant)>,
+    /// Pictures since a moment, and how often in a row they were too few
+    pace: Cell<(u32, Option<Instant>, u32)>,
+    /// A copy that is easier to play was needed, and the program that makes it.
+    light: Cell<bool>,
+    lightening: RefCell<Option<gio::Subprocess>>,
+    light_file: RefCell<Option<PathBuf>>,
+    /// The player is getting another file.
+    swapping: Cell<bool>,
+    closed: Cell<bool>,
     edit: Rc<RefCell<Edit>>,
     undo: RefCell<Vec<Edit>>,
     redo: RefCell<Vec<Edit>>,
@@ -127,6 +138,15 @@ fn title(path: &Path) -> String {
     path.file_stem().unwrap_or_default().to_string_lossy().replace('_', " ")
 }
 
+thread_local! {
+    /// The formats that were too much for this computer, with the pixels per second
+    static HEAVY: RefCell<Vec<(String, f64)>> = RefCell::default();
+}
+
+fn weight(i: &Info) -> (String, f64) {
+    (i.video.clone(), f64::from(i.width) * f64::from(i.height) * i.fps)
+}
+
 /// Ends it. While it is still playing, GStreamer would keep everything it has open.
 fn let_go(m: &gtk::MediaFile) {
     m.pause();
@@ -199,6 +219,13 @@ impl Editor {
             fetching: Cell::default(),
             next: Cell::default(),
             position: Cell::default(),
+            clock: Cell::new((0, Instant::now())),
+            pace: Cell::default(),
+            light: Cell::default(),
+            lightening: RefCell::default(),
+            light_file: RefCell::default(),
+            swapping: Cell::default(),
+            closed: Cell::default(),
             exact: Cell::default(),
             export: RefCell::new(export::presets().remove(0)),
             works: RefCell::default(),
@@ -301,8 +328,15 @@ impl Editor {
                 return glib::Propagation::Stop;
             }
             me.pause();
+            me.closed.set(true);
             let_go(&me.media);
             me.stop_mixing();
+            if let Some(p) = me.lightening.take() {
+                p.force_exit();
+            }
+            if let Some(file) = me.light_file.take() {
+                let _ = std::fs::remove_file(file);
+            }
             if let Some(t) = me.timeline.take() {
                 t.close();
             }
@@ -310,6 +344,11 @@ impl Editor {
             glib::Propagation::Proceed
         });
         e.changed();
+        // Another one like it was too much already.
+        let (format, pixels) = weight(&e.info);
+        if HEAVY.with_borrow(|h| h.iter().any(|(f, p)| *f == format && *p <= pixels)) {
+            e.lighten();
+        }
         all.upcast()
     }
 
@@ -521,7 +560,9 @@ impl Editor {
         self.media.connect_error_notify(move |m| {
             if let Some(e) = m.error() {
                 eprintln!("editor: {e}");
-                me.use_stills();
+                if !me.swapping.get() {
+                    me.use_stills();
+                }
             }
         });
         let me = self.clone();
@@ -535,10 +576,19 @@ impl Editor {
             if let Some(s) = me.sound.borrow().as_ref().filter(|_| !m.is_playing()) {
                 s.pause();
             }
+            me.begin_clock();
             me.show_playing(m.is_playing() || me.starting.get());
+        });
+        let me = Rc::downgrade(&self.0);
+        self.media.connect_invalidate_contents(move |_| {
+            if let Some(me) = me.upgrade() {
+                let (n, since, slow) = me.pace.get();
+                me.pace.set((n + 1, since, slow));
+            }
         });
         let me = self.clone();
         self.media.connect_seeking_notify(move |m| {
+            me.begin_clock();
             if !m.is_seeking() {
                 if let Some(t) = me.next.take() {
                     m.seek((t * 1e6) as i64);
@@ -549,7 +599,8 @@ impl Editor {
         self.picture.add_tick_callback(move |_, _| {
             let Some(me) = me.upgrade().map(Editor) else { return glib::ControlFlow::Break };
             if me.media.is_playing() && !me.media.is_seeking() {
-                me.position.set((me.media.timestamp() as f64 / 1e6).min(me.info.seconds));
+                me.position.set(me.moment());
+                me.keep_pace();
                 let now = me.position.get();
                 let (end, on) = {
                     let edit = me.edit.borrow();
@@ -569,6 +620,109 @@ impl Editor {
         });
     }
 
+    fn begin_clock(&self) {
+        self.clock.set((self.media.timestamp(), Instant::now()));
+        let slow = self.pace.get().2;
+        self.pace.set((0, None, slow));
+    }
+
+    /// Where it is while playing. The player tells only ten times a second, which looks jerky.
+    fn moment(&self) -> f64 {
+        let said = self.media.timestamp();
+        if said != self.clock.get().0 {
+            self.clock.set((said, Instant::now()));
+        }
+        let since = self.clock.get().1.elapsed().as_secs_f64().min(0.25);
+        let (now, before) = (said as f64 / 1e6 + since, self.position.get());
+        // Not back and forth, only because it was told a little late
+        if (now..now + 0.15).contains(&before) { before } else { now }.min(self.info.seconds)
+    }
+
+    /// Notices when there are clearly fewer pictures than the clip has.
+    fn keep_pace(&self) {
+        let (pictures, since, slow) = self.pace.get();
+        let Some(start) = since else { return self.pace.set((0, Some(Instant::now()), slow)) };
+        let time = start.elapsed().as_secs_f64();
+        if self.light.get() || time < 1.0 {
+            return;
+        }
+        let slow = if f64::from(pictures) < self.info.fps * time * 0.8 { slow + 1 } else { 0 };
+        self.pace.set((0, Some(Instant::now()), slow));
+        if slow >= 2 {
+            HEAVY.with_borrow_mut(|h| h.push(weight(&self.info)));
+            self.lighten();
+        }
+    }
+
+    /// Goes on with a copy that is easier to play, once that is made. Only for looking: the new clip is made of the original.
+    fn lighten(&self) {
+        if self.light.replace(true) || self.still.get() {
+            return;
+        }
+        let me = self.clone();
+        glib::spawn_future_local(async move {
+            let to = listen_folder().join(format!("{}.mkv", glib::uuid_string_random()));
+            let _ = std::fs::create_dir_all(listen_folder());
+            me.light_file.replace(Some(to.clone()));
+            for args in cut::lighter(&me.path(), &me.info, &to) {
+                // The picture that is playing goes first.
+                let mut all: Vec<&std::ffi::OsStr> = vec!["nice".as_ref(), "ffmpeg".as_ref()];
+                all.extend(args.iter().map(|a| a.as_os_str()));
+                let Ok(process) = gio::Subprocess::newv(&all, gio::SubprocessFlags::STDERR_SILENCE) else { return };
+                me.lightening.replace(Some(process.clone()));
+                let done = process.wait_check_future().await.is_ok();
+                me.lightening.take();
+                if me.closed.get() {
+                    let _ = std::fs::remove_file(&to);
+                    return;
+                }
+                if done {
+                    return me.swap(&to).await;
+                }
+            }
+            eprintln!("editor: no copy that is easier to play could be made");
+        });
+    }
+
+    async fn swap(&self, file: &Path) {
+        let playing = self.media.is_playing() || self.starting.get();
+        self.pause();
+        // The last picture stays meanwhile, instead of black.
+        self.picture.set_paintable(Some(&self.media.current_image()));
+        self.swapping.set(true);
+        for file in [file.to_owned(), self.path()] {
+            self.media.set_filename(Some(&file));
+            for _ in 0..500 {
+                if self.media.is_prepared() || self.media.error().is_some() || self.closed.get() {
+                    break;
+                }
+                glib::timeout_future(Duration::from_millis(10)).await;
+            }
+            if self.media.is_prepared() || self.closed.get() {
+                break;
+            }
+        }
+        self.swapping.set(false);
+        if self.closed.get() {
+            return self.media.clear();
+        }
+        if !self.media.is_prepared() {
+            return self.use_stills();
+        }
+        self.media.set_muted(!self.plain.get());
+        self.go(self.position.get());
+        for _ in 0..100 {
+            if !self.media.is_seeking() {
+                break;
+            }
+            glib::timeout_future(Duration::from_millis(10)).await;
+        }
+        self.picture.set_paintable(Some(&self.media));
+        if playing {
+            self.start();
+        }
+    }
+
     fn use_stills(&self) {
         if !self.still.replace(true) {
             self.play.set_sensitive(false);
@@ -578,7 +732,7 @@ impl Editor {
     }
 
     fn toggle(&self) {
-        if self.still.get() {
+        if self.still.get() || self.swapping.get() {
             return;
         }
         if self.media.is_playing() || self.starting.get() {
@@ -752,6 +906,9 @@ impl Editor {
         let again = (self.media.is_playing() || self.starting.get()) && self.sound.borrow().is_some();
         if self.still.get() {
             self.fetch();
+        } else if self.swapping.get() {
+            // It goes there afterwards.
+            self.next.set(None);
         } else if !self.media.is_seeking() {
             self.next.set(None);
             self.media.seek((to * 1e6) as i64);
