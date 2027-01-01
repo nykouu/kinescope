@@ -10,11 +10,13 @@ mod shortcuts;
 mod sleep;
 mod sound;
 mod tray;
+mod update;
 
 use bus::ServiceSignals;
 use job::{Event, Job, Order, State};
 use kinescope_core::engine::Role;
 use kinescope_core::settings::Settings;
+use notify::Click;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex};
@@ -38,9 +40,20 @@ fn main() {
     }
     find_desktop();
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("threads can be started");
-    if let Err(e) = runtime.block_on(serve()) {
-        eprintln!("{e}");
-        std::process::exit(1);
+    let end = runtime.block_on(serve());
+    drop(runtime);
+    match end {
+        Ok(None) => {}
+        Ok(Some(new)) => {
+            use std::os::unix::process::CommandExt;
+            println!("Going on with the new version");
+            eprintln!("The new version could not be started: {}", std::process::Command::new(new).exec());
+            std::process::exit(1);
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
     }
 }
 
@@ -59,7 +72,8 @@ fn find_desktop() {
     }
 }
 
-async fn serve() -> Result<(), String> {
+/// Runs until it is told to quit. Some: an update took its place, and that should go on.
+async fn serve() -> Result<Option<PathBuf>, String> {
     let (settings, damaged) = Settings::load(&Settings::path());
     if let Some(e) = damaged {
         eprintln!("{e}");
@@ -138,6 +152,7 @@ async fn serve() -> Result<(), String> {
         });
     }
 
+    let (restart, mut look, mut seen, mut told, mut new) = (Arc::new(Notify::new()), tokio::time::interval(Duration::from_secs(5)), false, false, None);
     let (mut rec, mut rep, mut live) = (recording.status.clone(), replay.status.clone(), stream.status.clone());
     let (mut term, mut int) = (signal(SignalKind::terminate()).map_err(|e| e.to_string())?, signal(SignalKind::interrupt()).map_err(|e| e.to_string())?);
     loop {
@@ -160,7 +175,7 @@ async fn serve() -> Result<(), String> {
                                 _ => "Recording Saved",
                             };
                             let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-                            notifier.show(title, &name, Some((path, !matches!(role, Role::Screenshot)))).await;
+                            notifier.show(title, &name, Some(if role == Role::Screenshot { Click::Picture(path) } else { Click::Video(path) })).await;
                         }
                     }
                     Event::Problem(role, why) => {
@@ -172,6 +187,30 @@ async fn serve() -> Result<(), String> {
                     }
                 }
             },
+            _ = look.tick() => {
+                // Seen twice, as the files of an update may not all be there yet
+                let (now, before) = (update::find(), seen);
+                seen = now.is_some();
+                let off = |job: &Job| job.status.borrow().state == State::Off;
+                if !before || now.is_none() || !off(&recording) || !off(&stream) {
+                    continue;
+                }
+                if off(&replay) {
+                    new = now;
+                    break;
+                }
+                // That would lose what replay has kept, so somebody has to say when.
+                if settings.lock().unwrap().notifications && !std::mem::replace(&mut told, true) {
+                    let text = "Click to use the new version. Instant replay starts over then.";
+                    notifier.show("Kinescope Was Updated", text, Some(Click::Call(restart.clone()))).await;
+                }
+            }
+            _ = restart.notified() => {
+                new = update::find();
+                if new.is_some() {
+                    break;
+                }
+            }
             _ = quit.notified() => break,
             _ = term.recv() => break,
             _ = int.recv() => break,
@@ -179,5 +218,5 @@ async fn serve() -> Result<(), String> {
     }
     // Finish what is being recorded before going away.
     let _ = tokio::join!(recording.ask(Order::Stop), replay.ask(Order::Stop), stream.ask(Order::Stop));
-    Ok(())
+    Ok(new)
 }

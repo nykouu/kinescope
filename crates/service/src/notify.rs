@@ -35,16 +35,24 @@ trait Notifications {
     fn activation_token(&self, id: u32, token: &str) -> zbus::Result<()>;
 }
 
+/// What a notification is about, for a click on it
+pub enum Click {
+    /// The editor can open it.
+    Video(PathBuf),
+    Picture(PathBuf),
+    Call(Arc<tokio::sync::Notify>),
+}
+
 #[derive(Clone)]
 pub struct Notifier {
     bus: zbus::Connection,
-    /// The clip behind each notification, and whether the editor can open it
-    clips: Arc<Mutex<HashMap<u32, (PathBuf, bool)>>>,
+    /// What a click on each notification is for
+    clicks: Arc<Mutex<HashMap<u32, Click>>>,
 }
 
 impl Notifier {
     pub fn new(bus: zbus::Connection) -> Self {
-        let me = Notifier { bus, clips: Arc::default() };
+        let me = Notifier { bus, clicks: Arc::default() };
         let n = me.clone();
         tokio::spawn(async move {
             let Ok(proxy) = NotificationsProxy::new(&n.bus).await else { return };
@@ -63,11 +71,17 @@ impl Notifier {
                 };
                 let Ok(a) = signal.args() else { continue };
                 let token = token.take().filter(|t| t.0 == a.id).map(|t| t.1);
-                let clip = n.clips.lock().unwrap().remove(&a.id);
-                if let Some((clip, video)) = clip {
-                    if video && a.action == "default" && tray::open(token, &["--edit".as_ref(), clip.as_os_str()]) {
-                        continue;
+                let click = n.clicks.lock().unwrap().remove(&a.id);
+                let clip = match click {
+                    Some(Click::Video(clip)) if a.action == "default" && tray::open(token, &["--edit".as_ref(), clip.as_os_str()]) => None,
+                    Some(Click::Video(clip) | Click::Picture(clip)) => Some(clip),
+                    Some(Click::Call(who)) => {
+                        who.notify_one();
+                        None
                     }
+                    None => None,
+                };
+                if let Some(clip) = clip {
                     let n = n.clone();
                     tokio::spawn(async move {
                         if let Err(e) = n.show_in_files(&clip).await {
@@ -86,21 +100,22 @@ impl Notifier {
         watched && bus.name_has_owner(APP.try_into().expect("a valid name")).await.unwrap_or(false)
     }
 
-    pub async fn show(&self, title: &str, body: &str, clip: Option<(PathBuf, bool)>) {
-        let actions: &[&str] = match clip {
-            Some((_, true)) => &["default", "Edit", "show", "Show in Files"],
-            Some((_, false)) => &["default", "Show in Files", "show", "Show in Files"],
+    pub async fn show(&self, title: &str, body: &str, click: Option<Click>) {
+        let actions: &[&str] = match click {
+            Some(Click::Video(_)) => &["default", "Edit", "show", "Show in Files"],
+            Some(Click::Call(_)) => &["default", "Restart", "restart", "Restart"],
+            Some(Click::Picture(_)) => &["default", "Show in Files", "show", "Show in Files"],
             None => &[],
         };
         let hints = HashMap::from([("desktop-entry", APP.into())]);
         let sent = async { NotificationsProxy::new(&self.bus).await?.notify("Kinescope", 0, APP, title, body, actions, hints, -1).await }.await;
-        if let (Ok(id), Some(clip)) = (sent, clip) {
-            let mut clips = self.clips.lock().unwrap();
+        if let (Ok(id), Some(click)) = (sent, click) {
+            let mut clicks = self.clicks.lock().unwrap();
             // Nobody clicks on very old ones.
-            if clips.len() > 50 {
-                clips.clear();
+            if clicks.len() > 50 {
+                clicks.clear();
             }
-            clips.insert(id, clip);
+            clicks.insert(id, click);
         }
     }
 

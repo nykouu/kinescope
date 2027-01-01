@@ -186,6 +186,8 @@ pub struct Settings {
     pub games: Vec<Game>,
     /// Presets for new clips that somebody made, besides those that are always there
     pub exports: Vec<Export>,
+    /// The name of the one that was chosen last
+    pub export: String,
     pub picture: Picture,
     pub overlay: Overlay,
     /// Shortcuts that work in every app. Off until asked for, as the desktop may show a question about it.
@@ -227,6 +229,7 @@ impl Default for Settings {
             stream: Stream::default(),
             games: Vec::new(),
             exports: Vec::new(),
+            export: String::new(),
             picture: Picture::default(),
             overlay: Overlay::default(),
             shortcuts: false,

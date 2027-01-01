@@ -302,6 +302,33 @@ def a_restarted_service_goes_on_with_replay():
 
 
 @test
+def an_update_while_it_runs():
+    desktop()
+
+    def update():
+        shutil.copy(bins / "kinescope-service", bins / "new")
+        (bins / "new").rename(bins / "kinescope-service")
+
+    up = lambda: subprocess.run([bins / "kinescope-cli", "status"], env=env, capture_output=True).returncode == 0
+    p, old = started[-2], lambda: (pathlib.Path(f"/proc/{p.pid}/exe").readlink().name.endswith("(deleted)"))
+    update()
+    assert old()
+    wait(lambda: not old(), "it goes on with the new one", 15)
+    wait(up, "it is back")
+    cli("replay", "on"), cli("record", "start")
+    update()
+    time.sleep(11)
+    assert old() and "Updated" not in happened(), "not during a recording"
+    cli("record", "stop")
+    wait(lambda: "Kinescope Was Updated" in happened(), "it asks, because of the replay")
+    assert old() and state("Instant Replay") == "on"
+    on_desktop("/org/freedesktop/Notifications", "Click", "string:default")
+    wait(lambda: not old(), "it starts again")
+    wait(up, "it is back")
+    wait(lambda: state("Instant Replay") == "on", "with replay")
+
+
+@test
 def camera():
     frames = root / "run/kinescope/camera.frames"
     assert pathlib.Path(env["XDG_RUNTIME_DIR"]) == root / "run"

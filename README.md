@@ -146,7 +146,8 @@ What the new clip is made of is up to the preset. *Like the Clip* changes nothin
 Discord, with and without Nitro, keep to its limits with AV1 and Opus, or H.265 where FFmpeg
 has no encoder for AV1. A clip that fits already is not encoded again. Under *Options* the
 size, video, audio, quality, resolution, frame rate and file type can be chosen one by one,
-and *Save as Preset* keeps them for next time.
+and *Save as Preset* keeps them for next time. The preset that was chosen last is there again
+when the next clip is opened.
 
 A click on the name at the top of the editor renames the clip.
 

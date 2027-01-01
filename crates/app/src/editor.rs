@@ -139,6 +139,17 @@ pub fn open(app: &App, path: &Path, saved: impl Fn() + 'static) {
     });
 }
 
+/// The presets that are always there, and then one's own
+fn presets(app: &App) -> Vec<Export> {
+    export::presets().into_iter().chain(app.settings().exports).collect()
+}
+
+/// The preset that was chosen last, or the first one if that is gone
+fn last_preset(app: &App) -> Export {
+    let (mut all, last) = (presets(app), app.settings().export);
+    all.swap_remove(all.iter().position(|p| p.name == last).unwrap_or(0))
+}
+
 /// Its name, as people read it
 fn title(path: &Path) -> String {
     path.file_stem().unwrap_or_default().to_string_lossy().replace('_', " ")
@@ -233,7 +244,7 @@ impl Editor {
             swapping: Cell::default(),
             closed: Cell::default(),
             exact: Cell::default(),
-            export: RefCell::new(export::presets().remove(0)),
+            export: RefCell::new(last_preset(app)),
             works: RefCell::default(),
             name: gtk::Button::builder().css_classes(["flat", "k-title"]).tooltip_text("Rename").build(),
             sound: RefCell::default(),
@@ -1240,6 +1251,7 @@ impl Editor {
             }
             if let Some(p) = me.presets().get(r.selected() as usize) {
                 *me.export.borrow_mut() = p.clone();
+                me.app.change(|s| s.export = p.name.clone());
                 me.changed();
             }
         });
@@ -1289,7 +1301,7 @@ impl Editor {
 
     /// The presets that are always there, and then one's own
     fn presets(&self) -> Vec<Export> {
-        export::presets().into_iter().chain(self.app.settings().exports).collect()
+        presets(&self.app)
     }
 
     /// Changes something about the new file.
@@ -1312,9 +1324,12 @@ impl Editor {
             }
             let new = Export { name: name.clone(), ..me.export.borrow().clone() }.checked();
             *me.export.borrow_mut() = new.clone();
-            me.app.change(|s| match s.exports.iter_mut().find(|e| e.name == new.name) {
-                Some(e) => *e = new,
-                None => s.exports.push(new),
+            me.app.change(|s| {
+                s.export = new.name.clone();
+                match s.exports.iter_mut().find(|e| e.name == new.name) {
+                    Some(e) => *e = new,
+                    None => s.exports.push(new),
+                }
             });
             me.changed();
         });
