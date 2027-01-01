@@ -13,6 +13,11 @@
   <url type="homepage">https://github.com/nykouu/kinescope</url>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.3.0" date="2027-01-01">
+      <description>
+        <p>Export presets for Discord, clips open in the editor from their notification, undo for deleting, a smoother preview, and sounds</p>
+      </description>
+    </release>
     <release version="0.2.0" date="2026-12-28">
       <description>
         <p>A webcam on top of the screen, with or without its background, zoom in the editor, and sound in the editor on PipeWire</p>

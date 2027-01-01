@@ -7,7 +7,7 @@
 %global debug_package %{nil}
 
 Name:           kinescope
-Version:        0.2.0
+Version:        0.3.0
 Release:        1%{?dist}
 Summary:        Record the screen and save replays
 # Kinescope is GPL-3.0-or-later and GPU Screen Recorder GPL-3.0-only; the
@@ -119,6 +119,9 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/io.github.nykouu.Kine
 %{_datadir}/icons/hicolor/symbolic/apps/kinescope-tray*.svg
 
 %changelog
+* Fri Jan 01 2027 nykouu <nykouu@users.noreply.github.com> - 0.3.0-1
+- Export presets for Discord, clips open in the editor from their notification, undo for deleting, a smoother preview, and sounds
+
 * Mon Dec 28 2026 nykouu <nykouu@users.noreply.github.com> - 0.2.0-1
 - A webcam on top of the screen, with or without its background, zoom in the editor, and sound in the editor on PipeWire
 
