@@ -7,6 +7,7 @@ use crate::tracks::ask_name;
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 use kinescope_core::clips::{self, Clip, Kind};
+use kinescope_core::trash;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -47,6 +48,8 @@ struct State {
     summary: gtk::Label,
     /// The clips that are picked, while somebody picks
     picked: RefCell<Option<Vec<Clip>>>,
+    /// What went to the trash each time, to bring it back, and the message about it
+    gone: RefCell<Vec<(Vec<PathBuf>, adw::Toast)>>,
     bar: gtk::ActionBar,
     count: gtk::Label,
 }
@@ -89,6 +92,7 @@ pub fn build(app: &App) -> gtk::Widget {
         filling: Cell::default(),
         summary: gtk::Label::builder().css_classes(["caption", "dim-label"]).build(),
         picked: RefCell::default(),
+        gone: RefCell::default(),
         bar: gtk::ActionBar::builder().revealed(false).build(),
         count: gtk::Label::builder().css_classes(["heading"]).build(),
     }));
@@ -100,6 +104,17 @@ pub fn build(app: &App) -> gtk::Widget {
         *me.text.borrow_mut() = e.text().trim().to_lowercase();
         me.fill();
     });
+    let undo = gio::SimpleAction::new("undo-trash", None);
+    let me = g.clone();
+    undo.connect_activate(move |_, _| {
+        // While somebody types, it is for the text.
+        let text = gtk::prelude::GtkWindowExt::focus(&me.app.window).and_downcast::<gtk::Text>().filter(|t| !t.text().is_empty());
+        match text {
+            Some(t) => drop(t.activate_action("text.undo", None)),
+            None => me.bring_back(None),
+        }
+    });
+    app.window.add_action(&undo);
     let first = gtk::Box::builder().spacing(6).build();
     first.append(&search);
 
@@ -465,7 +480,7 @@ impl Gallery {
                     ask_name(&me.app.window, "Which Game Is This?", "Move", "", move |name| me2.done(clips::move_to_game(&me2.app.settings(), &c2, &name)));
                 }),
             );
-            add("trash", Rc::new(|me, c| me.trash(c)));
+            add("trash", Rc::new(|me, c| me.trash(vec![c.clone()])));
             let game = gio::SimpleAction::new_stateful("game", Some(glib::VariantTy::STRING), &clip.game.to_variant());
             let (me2, c) = (me.clone(), clip.clone());
             game.connect_activate(move |_, to| {
@@ -582,19 +597,7 @@ impl Gallery {
             Rc::new(|me| {
                 let clips = me.picked.take().unwrap_or_default();
                 me.pick(false);
-                let me = me.clone();
-                glib::spawn_future_local(async move {
-                    let (all, mut done) = (clips.len(), 0);
-                    for c in clips {
-                        done += usize::from(gio::File::for_path(&c.path).trash_future(glib::Priority::DEFAULT).await.is_ok());
-                    }
-                    me.app.toast(&if done == all {
-                        format!("{} in the trash", many(done))
-                    } else {
-                        format!("Only {done} of {all} clips could be moved to the trash")
-                    });
-                    me.look();
-                });
+                me.trash(clips);
             }),
         ));
         self.bar.pack_end(&button(
@@ -663,14 +666,59 @@ impl Gallery {
         self.look();
     }
 
-    fn trash(&self, clip: &Clip) {
-        let (me, clip) = (self.clone(), clip.clone());
+    fn trash(&self, clips: Vec<Clip>) {
+        let me = self.clone();
         glib::spawn_future_local(async move {
-            match gio::File::for_path(&clip.path).trash_future(glib::Priority::DEFAULT).await {
-                Ok(()) => me.app.toast(&format!("“{}” is in the trash", clip.title())),
-                Err(e) => me.app.toast(&format!("It could not be moved to the trash: {e}")),
+            let (mut gone, mut problem) = (Vec::new(), None);
+            for c in &clips {
+                match gio::File::for_path(&c.path).trash_future(glib::Priority::DEFAULT).await {
+                    Ok(()) => gone.push(c.path.clone()),
+                    Err(e) => problem = Some(e),
+                }
             }
             me.look();
+            let text = match (&clips[..], problem) {
+                ([], _) => return,
+                ([_], Some(e)) => format!("It could not be moved to the trash: {e}"),
+                ([one], None) => format!("“{}” is in the trash", one.title()),
+                (all, Some(_)) => format!("Only {} of {} clips could be moved to the trash", gone.len(), all.len()),
+                (all, None) => format!("{} in the trash", many(all.len())),
+            };
+            if gone.is_empty() {
+                return me.app.toast(&text);
+            }
+            let toast = adw::Toast::builder().title(glib::markup_escape_text(&text)).button_label("Undo").timeout(6).build();
+            me.gone.borrow_mut().push((gone.clone(), toast.clone()));
+            let m = me.clone();
+            toast.connect_button_clicked(move |_| m.bring_back(Some(&gone)));
+            me.app.toasts.add_toast(toast);
+        });
+    }
+
+    /// Takes clips out of the trash again. None: those that went there last
+    fn bring_back(&self, which: Option<&[PathBuf]>) {
+        let found = {
+            let mut gone = self.gone.borrow_mut();
+            let at = match which {
+                Some(w) => gone.iter().rposition(|g| g.0 == w),
+                None => gone.len().checked_sub(1),
+            };
+            at.map(|i| gone.remove(i))
+        };
+        let Some((paths, toast)) = found else { return };
+        toast.dismiss();
+        let me = self.clone();
+        glib::spawn_future_local(async move {
+            let all = paths.len();
+            let work = move || paths.iter().filter_map(|p| trash::restore(p).err()).collect::<Vec<_>>();
+            let problems = gio::spawn_blocking(work).await.unwrap_or_default();
+            me.look();
+            me.app.toast(&match &problems[..] {
+                [] if all == 1 => "The clip is back".into(),
+                [] => format!("{} are back", many(all)),
+                [e] if all == 1 => format!("The clip could not be brought back: {e}"),
+                [e, ..] => format!("Only {} of {all} clips could be brought back: {e}", all - problems.len()),
+            });
         });
     }
 

@@ -109,16 +109,21 @@ class Notifications(dbus.service.Object):
     @dbus.service.method(N, in_signature="susssasa{sv}i", out_signature="u")
     def Notify(self, app, replaces, icon, title, body, actions, hints, timeout):
         self.last += 1
-        note(f"notify {title}: {body}")
+        note(f"notify {title}: {body} {list(map(str, actions[::2]))}")
         return dbus.UInt32(self.last)
 
     @dbus.service.signal(N, signature="us")
     def ActionInvoked(self, id, action):
         pass
 
-    @dbus.service.method(T)
-    def Click(self):
-        self.ActionInvoked(dbus.UInt32(self.last), "show")
+    @dbus.service.signal(N, signature="us")
+    def ActivationToken(self, id, token):
+        pass
+
+    @dbus.service.method(T, in_signature="s")
+    def Click(self, action):
+        self.ActivationToken(dbus.UInt32(self.last), f"token-{self.last}")
+        self.ActionInvoked(dbus.UInt32(self.last), action)
 
 
 W = "org.kde.StatusNotifierWatcher"

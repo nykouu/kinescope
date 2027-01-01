@@ -103,6 +103,7 @@ pub struct Edit {
     /// In the order they will have
     pub tracks: Vec<Track>,
     pub crop: Option<Crop>,
+    /// On at first, as most places only play the first track.
     pub mix: bool,
 }
 
@@ -116,7 +117,7 @@ impl Edit {
             lane: Lane::new(info.seconds),
         };
         let tracks = info.audio.iter().enumerate().map(track).collect();
-        Edit { start: 0.0, end: info.seconds, picture: Lane::new(info.seconds), tracks, crop: None, mix: false }
+        Edit { start: 0.0, end: info.seconds, picture: Lane::new(info.seconds), tracks, crop: None, mix: true }
     }
 
     /// The parts that stay, in order. Those that touch are one.

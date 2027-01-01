@@ -117,6 +117,10 @@ Kinescope knows games started by Steam, Lutris and Heroic. For others, choose th
 in the clip's menu, or move the file to a folder with the game's name: the folders are
 all there is, without a database. It can be switched off under Folders.
 
+Deleted clips go to the trash, and Ctrl+Z brings them back.
+
+A click on the notification about a saved replay or recording opens it in the editor.
+
 The editor saves the result as a new clip and never changes the original. Its timeline
 has a lane for the picture and one with a waveform for each audio track:
 

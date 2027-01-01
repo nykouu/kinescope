@@ -51,11 +51,29 @@ fn main() -> glib::ExitCode {
         // Without a window the old one is gone, and only an editor may be left.
         let old = app.borrow().clone().filter(|a| a.window.application().is_some());
         let app = old.unwrap_or_else(|| app.borrow_mut().insert(open(gtk_app)).clone());
+        // From a click on a notification. Only the editor opens then.
+        if let [_, option, path, ..] = &line.arguments()[..] {
+            if option == "--edit" {
+                let a = app.clone();
+                editor::open(&app, std::path::Path::new(path), move || a.refresh());
+                return glib::ExitCode::SUCCESS;
+            }
+        }
         if line.arguments().iter().any(|a| a == "--settings") {
             app.go("settings", "");
         }
         app.window.present();
         glib::ExitCode::SUCCESS
+    });
+    gtk_app.connect_window_removed(|gtk_app, _| {
+        // A main window that never showed up, behind an editor, would keep the program running unseen.
+        let g = gtk_app.clone();
+        glib::idle_add_local_once(move || {
+            let windows = g.windows();
+            if !windows.iter().any(|w| w.is_visible()) {
+                windows.iter().for_each(|w| w.destroy());
+            }
+        });
     });
     gtk_app.run()
 }

@@ -184,6 +184,7 @@ fn other_formats() {
     let Some(from) = sample(&dir, "a.mp4", "libx264", "aac") else { return eprintln!("FFmpeg is missing") };
     let info = clips::info(&from).unwrap();
     let mut edit = Edit::new(&info);
+    edit.mix = false;
     edit.end = 2.0;
     let make = |e: &Export, exact| {
         let (path, new) = cut(&from, &info, &edit.cut(exact, e));
@@ -281,6 +282,7 @@ fn several_parts() {
     }
     let info = clips::info(&from).unwrap();
     let mut edit = Edit::new(&info);
+    edit.mix = false;
     // Keeps 0.5 to 3.5, 7.25 to 9.25 and 15 to 19
     for t in [3.5, 7.25, 9.25, 15.0] {
         assert!(edit.picture.split(t));
@@ -314,6 +316,7 @@ fn several_parts() {
 
     // Only quieter: the picture stays as it is.
     let mut quiet = Edit::new(&info);
+    quiet.mix = false;
     quiet.tracks[0].volume = 25;
     let (path, new) = cut(&from, &info, &quiet.cut(false, &Export::default()));
     assert_eq!((new.width, new.audio.len()), (640, 2));

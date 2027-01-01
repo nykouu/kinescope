@@ -16,3 +16,4 @@ pub mod pleamar;
 pub mod programs;
 pub mod settings;
 pub mod stream;
+pub mod trash;

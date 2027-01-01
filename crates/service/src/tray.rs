@@ -5,6 +5,7 @@ use crate::job::{State, Status};
 use kinescope_core::programs;
 use ksni::menu::{CheckmarkItem, StandardItem};
 use ksni::{Handle, MenuItem, ToolTip, TrayMethods};
+use std::ffi::OsStr;
 use tokio::sync::{mpsc, watch};
 use zbus::object_server::InterfaceRef;
 
@@ -151,7 +152,7 @@ pub async fn watch(mut wanted: watch::Receiver<(bool, bool)>, mut jobs: [watch::
                     let service = service.clone();
                     tokio::spawn(async move { service.get().await.press(&service, id).await });
                 }
-                Act::Open(token) => open(token),
+                Act::Open(token) => drop(open(token, &[])),
                 Act::NobodyShowsIt if std::mem::take(&mut tell) => {
                     let why = "This desktop shows no tray icons. On GNOME, the AppIndicator extension adds them";
                     service.get().await.recording.tell(why.into());
@@ -162,13 +163,22 @@ pub async fn watch(mut wanted: watch::Receiver<(bool, bool)>, mut jobs: [watch::
     }
 }
 
-fn open(token: Option<String>) {
+/// Opens the window, or what the arguments say. False: it isn't there
+pub fn open(token: Option<String>, args: &[&OsStr]) -> bool {
     let mut command = tokio::process::Command::from(programs::command("kinescope"));
+    command.args(args);
+    // Lets it come to the front
     if let Some(token) = token {
         command.env("XDG_ACTIVATION_TOKEN", token);
     }
     match command.spawn() {
-        Ok(mut child) => drop(tokio::spawn(async move { child.wait().await })),
-        Err(e) => eprintln!("Could not open the window: {e}"),
+        Ok(mut child) => {
+            tokio::spawn(async move { child.wait().await });
+            true
+        }
+        Err(e) => {
+            eprintln!("Could not open the window: {e}");
+            false
+        }
     }
 }

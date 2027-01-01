@@ -20,6 +20,11 @@ env["KINESCOPE_SOUNDS"] = str(root / "sounds")
 env["PATH"] = f"{root / 'bin'}:{env['PATH']}"
 # With the real name, by which engines are recognized
 shutil.copy(here / "fake-engine.py", root / "gpu-screen-recorder")
+# The window's program only writes down what it was started for.
+shutil.copytree(bins, root / "programs", ignore=lambda d, names: [n for n in names if n not in ("kinescope-cli", "kinescope-service")])
+bins = root / "programs"
+(bins / "kinescope").write_text('#!/bin/sh\necho "window $XDG_ACTIVATION_TOKEN $*" >> "$FAKE_DIR/desktop"\n')
+(bins / "kinescope").chmod(0o755)
 started = []
 
 
@@ -467,17 +472,27 @@ def notifications():
     cli("record", "start")
     path = pathlib.Path(cli("record", "stop").removeprefix("Saved "))
     wait(lambda: f"notify Recording Saved: {path.name}" in happened(), "it is shown")
-    on_desktop("/org/freedesktop/Notifications", "Click")
-    wait(lambda: f"open {path.parent}\n" in happened(), "a click opens the folder in the default file manager")
+    on_desktop("/org/freedesktop/Notifications", "Click", "string:default")
+    wait(lambda: f"window token-1 --edit {path}\n" in happened(), "a click opens it in the editor")
+    assert "open " not in happened()
+    path = pathlib.Path(cli("screenshot").removeprefix("Saved "))
+    wait(lambda: f"notify Screenshot Saved: {path.name}" in happened(), "it is shown")
+    on_desktop("/org/freedesktop/Notifications", "Click", "string:default")
+    wait(lambda: f"open {path.parent}\n" in happened(), "a picture is nothing for the editor")
+    cli("record", "start")
+    path = pathlib.Path(cli("record", "stop").removeprefix("Saved "))
+    wait(lambda: f"notify Recording Saved: {path.name}" in happened(), "it is shown")
+    on_desktop("/org/freedesktop/Notifications", "Click", "string:show")
+    wait(lambda: f"open {path.parent}\n" in happened(), "the button opens the folder in the default file manager")
     assert "wrong file manager" not in happened()
     # A window that is gone cannot be in front, whatever it said last.
     ask("io.github.nykouu.Kinescope.Service1.SetWatched", "boolean:true")
     cli("record", "start"), cli("record", "stop")
-    wait(lambda: happened().count("notify") == 2, "it is shown again")
+    wait(lambda: happened().count("notify") == 4, "it is shown again")
     change(notifications=False)
     cli("record", "start"), cli("record", "stop")
     time.sleep(0.3)
-    assert happened().count("notify") == 2
+    assert happened().count("notify") == 4
 
 
 @test

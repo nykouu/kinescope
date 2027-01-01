@@ -38,6 +38,7 @@ pub static GROUPS: [(&str, &[Key]); 3] = [
             key("stream-tab", "Stream", "<Alt>3", "win.tab::stream"),
             key("settings", "Settings", "<Alt>4 <Control>comma", "win.tab::settings"),
             key("search", "Search Clips", "<Control>f", "win.search"),
+            key("undo-trash", "Bring Back Deleted Clips", "<Control>z", "win.undo-trash"),
             key("shortcuts", "Show Shortcuts", "<Control>question", "app.shortcuts"),
             key("close", "Close the Window, Recording Goes On", "<Control>w <Control>q", "window.close"),
         ],

@@ -121,10 +121,16 @@ pub fn open(app: &App, path: &Path, saved: impl Fn() + 'static) {
     window.set_application(app.window.application().as_ref());
     toasts.set_child(Some(&bar));
     window.present();
-    let path = path.to_owned();
-    let folder = clips::cut_folder(&app.settings(), &path);
-    let app = app.clone();
+    let (path, app) = (path.to_owned(), app.clone());
     glib::spawn_future_local(async move {
+        // If Kinescope was only just started for this, the settings are still on their way.
+        for _ in 0..100 {
+            if app.client().is_some() {
+                break;
+            }
+            glib::timeout_future(Duration::from_millis(20)).await;
+        }
+        let folder = clips::cut_folder(&app.settings(), &path);
         let p = path.clone();
         match gio::spawn_blocking(move || clips::info(&p)).await.unwrap_or_else(|_| Err("It could not be read".into())) {
             Ok(info) => bar.set_content(Some(&Editor::build(&app, (window, header, toasts), (path, folder), info, Box::new(saved)))),
@@ -1052,7 +1058,7 @@ impl Editor {
             Asked::Remove(_) | Asked::Apps(_) => {}
         });
         let more = group("");
-        let mix = adw::SwitchRow::builder().title("Mix Into One Track").subtitle("For places that only play the first one").build();
+        let mix = adw::SwitchRow::builder().title("Mix Into One Track").subtitle("Most places only play the first one").build();
         more.add(&mix);
         more.set_visible(self.info.audio.len() > 1);
         all.append(&more);
@@ -1331,9 +1337,13 @@ impl Editor {
             Ok(Some(text)) => return self.note.set_label(&text),
             Err(e) => return self.note.set_label(&format!("{e}.")),
         }
-        const FAST: &str = "Done at once, without any loss of quality.";
+        let fast = if cut.mix && cut.tracks.len() > 1 {
+            "Done at once. The picture stays as it is, and the tracks are mixed into one."
+        } else {
+            "Done at once, without any loss of quality."
+        };
         if start <= 0.0 {
-            return self.note.set_label(FAST);
+            return self.note.set_label(fast);
         }
         let (me, turn, at) = (self.clone(), self.turn.get(), start);
         glib::spawn_future_local(async move {
@@ -1345,7 +1355,7 @@ impl Editor {
             if let Ok(Ok(key)) = gio::spawn_blocking(move || cut::key_frame(&path, &info, at)).await {
                 if me.turn.get() == turn {
                     let early = at - key;
-                    me.note.set_label(&if early < 0.05 { FAST.into() } else { format!("{FAST} Starts {early:.1} s earlier, at {}.", tenths(key)) });
+                    me.note.set_label(&if early < 0.05 { fast.into() } else { format!("{fast} Starts {early:.1} s earlier, at {}.", tenths(key)) });
                 }
             }
         });

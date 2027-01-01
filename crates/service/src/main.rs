@@ -160,7 +160,7 @@ async fn serve() -> Result<(), String> {
                                 _ => "Recording Saved",
                             };
                             let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-                            notifier.show(title, &name, Some(path)).await;
+                            notifier.show(title, &name, Some((path, !matches!(role, Role::Screenshot)))).await;
                         }
                     }
                     Event::Problem(role, why) => {
